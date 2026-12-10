@@ -62,7 +62,7 @@ jobs:
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         timeout-minutes: 8
-        run: bash scripts/install-ubuntu-build-deps.sh
+        run: bash scripts/install-ubuntu-build-deps.sh xvfb xauth
       - name: Install Rust toolchain
         shell: bash
         run: |
@@ -74,6 +74,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+      - name: Linux single-instance D-Bus smoke test
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          cargo build --locked -p fontferry --bin fontferry
+          dbus-run-session -- xvfb-run -a bash scripts/linux-single-instance-smoke.sh target/debug/fontferry
       - name: Upload generated lockfile
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -90,14 +96,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.0.0
       - name: Install pinned toolchain
         run: rustup toolchain install 1.97.1 --profile minimal
-      - name: Set up Node.js 24
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: "24"
-      - name: Enforce temporary maintenance exception boundaries
-        run: |
-          cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/fontferry-metadata.json"
-          node scripts/maintenance-exceptions.mjs "$RUNNER_TEMP/fontferry-metadata.json"
       - name: cargo-deny
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.0.15
 

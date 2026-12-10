@@ -7,6 +7,12 @@ members = [
   "xtask",
 ]
 
+exclude = ["third-party/tauri-plugin-opener", "third-party/tauri-plugin-single-instance"]
+
+[patch.crates-io]
+tauri-plugin-opener = { path = "third-party/tauri-plugin-opener" }
+tauri-plugin-single-instance = { path = "third-party/tauri-plugin-single-instance" }
+
 [workspace.package]
 version = "0.2.0-alpha.8"
 edition = "2024"
