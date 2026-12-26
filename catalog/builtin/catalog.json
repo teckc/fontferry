@@ -26,7 +26,9 @@
         "repository": "subframe7536/maple-font"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -501,7 +503,9 @@
         "repository": "lxgw/LxgwWenkai"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "variants": [
         {
           "id": "proportional",
@@ -561,7 +565,9 @@
         "repository": "be5invis/Sarasa-Gothic"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "variants": [
         {
           "id": "mono-sc",
@@ -618,7 +624,9 @@
         "repository": "atelier-anchor/smiley-sans"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "variants": [
         {
           "id": "standard",
@@ -661,7 +669,9 @@
         "repository": "adobe-fonts/source-han-serif"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -712,7 +722,9 @@
         "repository": "adobe-fonts/source-han-sans"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -827,7 +839,9 @@
         "repository": "JetBrains/JetBrainsMono"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -888,7 +902,9 @@
         "repository": "tonsky/FiraCode"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -938,7 +954,9 @@
         "repository": "rsms/inter"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -988,7 +1006,9 @@
         "repository": "githubnext/monaspace"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -1089,7 +1109,9 @@
         "repository": "adobe-fonts/source-sans"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -1131,7 +1153,9 @@
         "repository": "adobe-fonts/source-serif"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -1180,7 +1204,9 @@
         "repository": "lxgw/LxgwZhenKai"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -1224,7 +1250,9 @@
         "repository": "TakWolf/fusion-pixel-font"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -1270,7 +1298,9 @@
         "repository": "lxgw/LxgwBright"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",
@@ -1312,7 +1342,9 @@
         "repository": "microsoft/cascadia-code"
       },
       "deliveryPolicy": "autoInstall",
-      "versionPolicy": {},
+      "versionPolicy": {
+        "upstreamLatest": true
+      },
       "platforms": [
         "windows",
         "macos",

@@ -194,7 +194,7 @@ impl FontEngine {
     ) -> Result<InstallCandidate> {
         let font = self.font(font_id)?;
         validate_install(font, variants)?;
-        let releases = self.releases.releases(font, &font.version_provider).await?;
+        let releases = self.releases.releases_for(font, version).await?;
         let release = requested_release(
             &releases,
             version,
@@ -263,7 +263,7 @@ impl FontEngine {
         progress(InstallStage::Check);
         let releases = self
             .releases
-            .releases(&font, &font.version_provider)
+            .releases_for(&font, request.version.as_deref())
             .await?;
         let release = requested_release(
             &releases,

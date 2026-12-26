@@ -163,6 +163,7 @@ mod tests {
             release("7.3.1", datetime!(2026-07-07 0:00 UTC), false),
         ];
         let policy = VersionPolicy {
+            upstream_latest: false,
             major: Some(7),
             maximum_version: None,
             updates_through: Some(time::macros::date!(2026 - 03 - 01)),

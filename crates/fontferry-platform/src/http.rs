@@ -52,6 +52,13 @@ impl CachedReleaseSource {
 
 #[async_trait]
 impl ReleaseSource for CachedReleaseSource {
+    async fn releases_for(&self, font: &FontDefinition, tag: Option<&str>) -> Result<Vec<Release>> {
+        if tag.is_some() && matches!(font.version_provider, VersionProvider::GitHubRelease { .. }) {
+            return self.upstream.releases_for(font, tag).await;
+        }
+        self.releases(font, &font.version_provider).await
+    }
+
     async fn releases(
         &self,
         font: &FontDefinition,
@@ -190,6 +197,15 @@ fn redirect_policy() -> Policy {
 
 #[async_trait]
 impl ReleaseSource for HttpClient {
+    async fn releases_for(&self, font: &FontDefinition, tag: Option<&str>) -> Result<Vec<Release>> {
+        if let (VersionProvider::GitHubRelease { repository, .. }, Some(tag)) =
+            (&font.version_provider, tag)
+        {
+            return self.github_release(repository, Some(tag)).await;
+        }
+        self.releases(font, &font.version_provider).await
+    }
+
     async fn releases(
         &self,
         font: &FontDefinition,
@@ -200,6 +216,9 @@ impl ReleaseSource for HttpClient {
                 repository,
                 channel: _,
             } => {
+                if font.version_policy.upstream_latest {
+                    return self.github_release(repository, None).await;
+                }
                 let mut releases = self.github_releases(repository).await?;
                 if matches!(
                     font.artifact_provider,
@@ -245,6 +264,39 @@ fn retain_font_releases(font: &FontDefinition, releases: &mut Vec<Release>) -> R
 }
 
 impl HttpClient {
+    async fn github_metadata(&self, url: Url) -> Result<reqwest::Response> {
+        let response = self
+            .inner
+            .get(url)
+            .header(USER_AGENT, "FontFerry/0.2")
+            .header(ACCEPT, "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(network_error)?;
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || (response.status() == reqwest::StatusCode::FORBIDDEN
+                && response
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|h| h == "0"))
+        {
+            return Err(FontFerryError::Network(rate_limit_message(
+                response.headers(),
+            )));
+        }
+        Ok(response)
+    }
+
+    async fn github_release(&self, repository: &str, tag: Option<&str>) -> Result<Vec<Release>> {
+        let response = self.github_metadata(release_url(repository, tag)?).await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND && tag.is_some() {
+            return Ok(Vec::new());
+        }
+        let release: GitHubRelease =
+            read_json(response.error_for_status().map_err(network_error)?).await?;
+        Ok(published_releases(vec![release]))
+    }
+
     async fn github_releases(&self, repository: &str) -> Result<Vec<Release>> {
         validate_repository(repository)?;
         let mut releases = Vec::new();
@@ -252,14 +304,11 @@ impl HttpClient {
             let url = format!(
                 "{GITHUB_API}/repos/{repository}/releases?per_page={GITHUB_RELEASE_PAGE_SIZE}&page={page}"
             );
+            let url =
+                Url::parse(&url).map_err(|e| FontFerryError::InvalidCatalog(e.to_string()))?;
             let response = self
-                .inner
-                .get(url)
-                .header(USER_AGENT, "FontFerry/0.2")
-                .header(ACCEPT, "application/vnd.github+json")
-                .send()
-                .await
-                .map_err(network_error)?
+                .github_metadata(url)
+                .await?
                 .error_for_status()
                 .map_err(network_error)?;
             let batch: Vec<GitHubRelease> = read_json(response).await?;
@@ -272,26 +321,7 @@ impl HttpClient {
                 return Err(FontFerryError::Network("release pagination exceeds safety limit; refusing incomplete version selection".into()));
             }
         }
-        Ok(releases
-            .into_iter()
-            .filter(|release| !release.draft)
-            .map(|release| Release {
-                version: release.tag_name,
-                published_at: release.published_at,
-                prerelease: release.prerelease,
-                assets: release
-                    .assets
-                    .into_iter()
-                    .map(|asset| ReleaseAsset {
-                        id: Some(asset.id),
-                        name: asset.name,
-                        url: asset.browser_download_url,
-                        size: asset.size,
-                        digest: asset.digest,
-                    })
-                    .collect(),
-            })
-            .collect())
+        Ok(published_releases(releases))
     }
 
     async fn font_awesome_releases(&self, major: Option<u64>) -> Result<Vec<Release>> {
@@ -540,11 +570,74 @@ async fn read_json<T: serde::de::DeserializeOwned>(response: reqwest::Response) 
         .map_err(|_| FontFerryError::Network("invalid remote JSON".into()))
 }
 
+fn rate_limit_message(headers: &reqwest::header::HeaderMap) -> String {
+    let wait = headers
+        .get("x-ratelimit-reset")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<i64>().ok())
+        .map(|reset| reset.saturating_sub(OffsetDateTime::now_utc().unix_timestamp()))
+        .filter(|seconds| (1..=86400).contains(seconds))
+        .map(|seconds| format!("约 {} 分钟后", (seconds + 59) / 60))
+        .unwrap_or_else(|| "稍后".into());
+    format!("GitHub 请求次数已达上限，请{wait}重试。无需重新安装。")
+}
+
+fn release_url(repository: &str, tag: Option<&str>) -> Result<Url> {
+    validate_repository(repository)?;
+    let mut url =
+        Url::parse(GITHUB_API).map_err(|e| FontFerryError::InvalidCatalog(e.to_string()))?;
+    let mut path = url
+        .path_segments_mut()
+        .map_err(|_| FontFerryError::InvalidCatalog("invalid GitHub endpoint".into()))?;
+    path.push("repos")
+        .extend(repository.split('/'))
+        .push("releases");
+    if let Some(tag) = tag {
+        if matches!(tag, "" | "." | "..") {
+            return Err(FontFerryError::NoEligibleVersion);
+        }
+        path.push("tags").push(tag);
+    } else {
+        path.push("latest");
+    }
+    drop(path);
+    Ok(url)
+}
+
+fn published_releases(releases: Vec<GitHubRelease>) -> Vec<Release> {
+    releases
+        .into_iter()
+        .filter(|release| !release.draft)
+        .map(|release| Release {
+            version: release.tag_name,
+            published_at: release.published_at,
+            prerelease: release.prerelease,
+            assets: release
+                .assets
+                .into_iter()
+                .map(|asset| ReleaseAsset {
+                    id: Some(asset.id),
+                    name: asset.name,
+                    url: asset.browser_download_url,
+                    size: asset.size,
+                    digest: asset.digest,
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 fn validate_repository(repository: &str) -> Result<()> {
     let mut parts = repository.split('/');
     let owner = parts.next().unwrap_or_default();
     let name = parts.next().unwrap_or_default();
-    if owner.is_empty() || name.is_empty() || parts.next().is_some() {
+    if [owner, name].into_iter().any(|part| {
+        matches!(part, "" | "." | "..")
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    }) || parts.next().is_some()
+    {
         return Err(FontFerryError::InvalidCatalog(format!(
             "invalid GitHub repository '{repository}'"
         )));
@@ -585,6 +678,21 @@ struct FontAwesomeRelease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upstream_and_pinned_tags_use_single_release_endpoints() -> Result<()> {
+        assert_eq!(
+            release_url("a/b", None)?.as_str(),
+            "https://api.github.com/repos/a/b/releases/latest"
+        );
+        assert_eq!(
+            release_url("a/b", Some("font/v2?#"))?.as_str(),
+            "https://api.github.com/repos/a/b/releases/tags/font%2Fv2%3F%23"
+        );
+        assert!(release_url("a/..", None).is_err());
+        assert!(release_url("a/b", Some("..")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn excludes_maple_mono_build_assets_without_hiding_ambiguous_font_packages()

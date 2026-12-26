@@ -91,6 +91,21 @@ impl FontDefinition {
                 self.id
             )));
         }
+        if self.version_policy.upstream_latest
+            && (!matches!(
+                self.version_provider,
+                VersionProvider::GitHubRelease {
+                    channel: ReleaseChannel::Stable,
+                    ..
+                }
+            ) || self.version_policy.major.is_some()
+                || self.version_policy.maximum_version.is_some()
+                || self.version_policy.updates_through.is_some())
+        {
+            return Err(FontFerryError::InvalidCatalog(
+                "upstreamLatest requires an unrestricted stable GitHub source".into(),
+            ));
+        }
         let mut variant_ids = BTreeSet::new();
         for variant in &self.variants {
             if !variant_ids.insert(&variant.id) {
@@ -182,6 +197,9 @@ pub enum ReleaseChannel {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct VersionPolicy {
+    /// Follow the release marked Latest by the upstream maintainer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upstream_latest: bool,
     pub major: Option<u64>,
     pub maximum_version: Option<String>,
     #[serde(default, with = "optional_date")]

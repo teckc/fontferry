@@ -68,6 +68,15 @@ pub struct InstallOutcome {
 
 #[async_trait]
 pub trait ReleaseSource: Send + Sync {
+    /// Re-fetch an explicit tag without replacing the latest-version cache.
+    async fn releases_for(
+        &self,
+        font: &FontDefinition,
+        _tag: Option<&str>,
+    ) -> Result<Vec<Release>> {
+        self.releases(font, &font.version_provider).await
+    }
+
     async fn releases(
         &self,
         font: &FontDefinition,
