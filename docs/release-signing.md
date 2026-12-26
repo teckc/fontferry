@@ -54,7 +54,7 @@ cargo xtask sign-catalog catalog/builtin/catalog.json catalog.json.sig
 
 ## 候选升级演练
 
-[候选工作流](../.github/workflows/candidate.yml)仅在临时目录签名包副本。测试使用从已发布版本校验过的旧程序、一次性密钥和仅监听回环地址的清单服务；[演练入口](../apps/fontferry/src-tauri/examples/candidate_upgrade.rs)注入旧版本上下文，共用桌面端的候选绑定、下载、验签与安装逻辑。交付程序不接受测试密钥或本地测试端点。Windows 验证安装器重新启动的窗口，macOS 和 Linux 从更新后的原位置启动命令行检查。此演练不能替代正式签名及线上通道验证。
+[候选工作流](../.github/workflows/candidate.yml)仅在临时目录签名包副本。测试使用从已发布版本校验过的旧程序、一次性密钥和仅监听回环地址的清单服务；[演练入口](../apps/fontferry/src-tauri/examples/candidate_upgrade.rs)注入旧版本上下文，共用桌面端的候选绑定、下载、验签与安装逻辑。交付程序不接受测试密钥或本地测试端点。Windows 安装包按系统语言显示，不在被动升级时弹出语言选择。验收检查安装器重新启动的窗口，macOS 和 Linux 从更新后的原位置启动命令行检查。此演练不能替代正式签名及线上通道验证。
 
 正式版发布时，测试通道的清单也指向该版本标签下的制品。仅在 main 上手动运行 Release 可演练正式签名而不发布；须先确保 main 正是待验收提交。推送版本标签不是演练。
 

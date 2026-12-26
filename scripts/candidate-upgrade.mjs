@@ -131,7 +131,11 @@ if (windows) {
       }
       Start-Sleep -Milliseconds 500
     }
-    throw 'NSIS did not restart the upgraded application'`]);
+    $binary = Join-Path $env:LOCALAPPDATA 'FontFerry/fontferry.exe'
+    $installed = if (Test-Path -LiteralPath $binary) { (Get-Item -LiteralPath $binary).VersionInfo.ProductVersion } else { 'missing' }
+    $windows = Get-Process | Where-Object { $_.MainWindowTitle -or $_.Name -like '*fontferry*' } |
+      Select-Object Id,Name,SessionId,MainWindowTitle | Out-String
+    throw "NSIS did not restart the upgraded application. Installed: $installed. Windows: $windows"`]);
 } else {
   assert.equal(run(executable, ['--version']), 'fontferry ' + version);
   if (mac) run('codesign', ['--verify', '--deep', '--strict', join(dir, 'FontFerry.app')]);

@@ -46,7 +46,7 @@
           "SimpChinese",
           "TradChinese"
         ],
-        "displayLanguageSelector": true,
+        "displayLanguageSelector": false,
         "installerIcon": "icons/icon.ico"
       }
     },
