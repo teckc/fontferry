@@ -43,7 +43,9 @@ notify-rust 4.19.0 uses zbus 6, while the pinned notification plugin remains 2.4
 
 Commit a5354e2a254cda4880268b552e71eb5f962b5d2d was tested by GitHub Actions run 43675784376: Frontend, RustSec audit, and Rust Clippy/tests on Windows 2025, macOS 15 and Ubuntu 24.04 all passed. Linux logged 14 core tests and 31 platform tests, including all six recovery-opening cases. The remaining Dependency policy failure is exactly RUSTSEC-2026-0370/0371/0372 (zvariant, zbus_names, zvariant_derive maintenance notices retained through opener/single-instance). No new ignore entries were added. The draft PR must not be treated as merge-ready while this gate is red. Existing glib warning and real installer/update acceptance remain documented limitations, not successful test claims.
 
-## Time-bounded maintenance-only exception
+## Historical maintenance exception (retired)
+
+The following record describes the old dependency graph. The [zbus 6 migration](../../third-party/README.md) superseded this check. See the [current policy](../../deny.toml) and [CI workflow](../../.github/workflows/ci.yml).
 
 Decision window: 2026-11-15 00:00 UTC through (but not including) 2026-12-15 00:00 UTC. Only RUSTSEC-2026-0370, 0371 and 0372 are eligible. These describe standalone crates merged into zbus 6, not vulnerabilities. Existing official opener 2.5.5 and single-instance 2.4.4 retain zbus 5.18.0; notification already migrated through notify-rust 4.19.0. Replacing maintained Tauri integration with a private IPC fork is not justified solely to eliminate these notices.
 

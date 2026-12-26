@@ -7,7 +7,7 @@ FontFerry 使用两套相互独立的 Ed25519 密钥：
 
 私钥不得提交到 Git、写入命令行参数或只保存在 GitHub Secrets。至少保留一份离线加密备份。
 
-## 1. 程序更新密钥
+## 程序更新密钥
 
 在受信任的本机执行 Tauri 官方密钥生成命令：
 
@@ -25,7 +25,7 @@ pnpm tauri signer generate --write-keys
 不要在私钥尚未备份、配置尚未推送时创建 `v0.2.*` 标签。发布工作流拒绝没有 updater
 私钥的构建。
 
-## 2. 目录密钥
+## 目录密钥
 
 生成 32 字节随机私钥并只放入当前 PowerShell 进程：
 
@@ -45,14 +45,14 @@ cargo xtask sign-catalog catalog/builtin/catalog.json catalog.json.sig
 的精确字节；格式化 JSON 后必须重新签名。发布目录前，应在干净工作树中验证应用能够
 下载、验签并写入缓存。
 
-## 3. 平台签名边界
+## 平台签名边界
 
 - Windows alpha/beta 可以明确标注为未签名，但会触发 SmartScreen 警告；稳定版应配置代码签名证书。
 - macOS 仓库外分发的稳定版应使用 Developer ID 签名并完成公证。
 - updater Ed25519 签名不能替代 Windows Authenticode 或 macOS Developer ID。
 - deb/rpm 由 apt/dnf 更新，应用内 updater 只处理 AppImage。
 
-## 4. 发布检查
+## 发布检查
 
 1. `cargo xtask check`
 2. 三平台 CI 与 dependency policy 全部通过。

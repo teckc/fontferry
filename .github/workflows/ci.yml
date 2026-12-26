@@ -74,6 +74,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+      - name: Linux fork and operation lock regression
+        if: runner.os == 'Linux'
+        run: python3 tests/test_operation_lock_fork.py
       - name: Linux single-instance D-Bus smoke test
         if: runner.os == 'Linux'
         timeout-minutes: 4

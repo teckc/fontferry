@@ -21,7 +21,7 @@ Validation is deliberately separated:
 - Rust tests check contention, release while a real child process remains alive,
   abnormal process exit, a surviving descriptor alias, and the non-owner PID
   branch. The alias/PID tests are deterministic models, not unsafe Rust fork tests.
-- `python3 scripts/test-operation-lock-fork.py` demonstrates the actual Linux
+- `python3 tests/test_operation_lock_fork.py` demonstrates the actual Linux
   fork/flock mechanism using temporary files: close-only remains blocked while
   the child retains its descriptor; explicit unlock permits a new acquisition.
   The Python test does not call the Rust guard and does not establish Windows or

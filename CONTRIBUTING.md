@@ -17,5 +17,8 @@ cargo deny check
 目录分支发布物使用目录专用 Ed25519 密钥签名。包含包内文件选择规则的目录使用 schema 2。
 
 
+提交首行采用 `type: 简短说明`，不带 scope 或 BOM；合入前用 `git log --format=%s` 核对。
+Linux 文件锁机制回归：`python3 tests/test_operation_lock_fork.py`。
+
 Actions 依赖必须固定到完整 commit SHA。字体文件、商标、签名私钥、平台证书、Token、
 数据库、日志及构建产物不得提交。
