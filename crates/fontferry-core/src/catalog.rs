@@ -47,6 +47,8 @@ pub struct FontDefinition {
     pub id: String,
     pub name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub homepage: Url,
     pub license: LicensePolicy,
     pub version_provider: VersionProvider,
@@ -60,17 +62,18 @@ pub struct FontDefinition {
     pub platforms: BTreeSet<Platform>,
 }
 
+pub fn valid_font_id(id: &str) -> bool {
+    (2..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+}
+
 impl FontDefinition {
     pub fn validate(&self) -> Result<()> {
-        let valid_id = self.id.len() >= 2
-            && self.id.len() <= 64
-            && self
-                .id
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-            && !self.id.starts_with('-')
-            && !self.id.ends_with('-');
-        if !valid_id {
+        if !valid_font_id(&self.id) {
             return Err(FontFerryError::InvalidCatalog(format!(
                 "invalid id '{}'",
                 self.id

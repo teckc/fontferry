@@ -14,6 +14,7 @@ export interface FontDefinition {
   id: string;
   name: string;
   description: string;
+  tags?: string[];
   homepage: string;
   license: {
     name: string;
@@ -85,7 +86,11 @@ export interface Activity {
   createdAt: string;
 }
 
+export type UpdateMode = "manual" | "automatic" | "paused" | "changed";
+
 export interface Dashboard {
+  trackedIds?: string[];
+  updateModes?: Record<string, UpdateMode>;
   updateChannel?: "stable" | "beta";
   githubProxyPort?: number | null;
   scheduleEnabled?: boolean | null;

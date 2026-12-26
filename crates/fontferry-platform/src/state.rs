@@ -5,7 +5,7 @@ use std::{
 
 use async_trait::async_trait;
 use fontferry_core::{
-    Activity, FontFerryError, InstalledFont, ObservedFont, Result, StateRepository,
+    Activity, FontFerryError, InstalledFont, ObservedFont, Result, StateRepository, UpdatePolicy,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
@@ -20,6 +20,23 @@ impl SqliteState {
         let pending = journal
             .try_exists()
             .map_err(|error| FontFerryError::State(error.to_string()))?;
+        let backups = path.with_file_name("backups");
+        if !pending
+            && !path
+                .try_exists()
+                .map_err(|e| FontFerryError::State(e.to_string()))?
+            && backups
+                .try_exists()
+                .map_err(|e| FontFerryError::State(e.to_string()))?
+            && std::fs::read_dir(backups)
+                .map_err(|e| FontFerryError::State(e.to_string()))?
+                .next()
+                .is_some()
+        {
+            return Err(FontFerryError::State(
+                "检测到历史备份但缺少管理账本。请保留备份并恢复原数据库。".into(),
+            ));
+        }
         // A missing ledger is not an empty committed ledger. Never create one
         // beside recovery evidence. Missing ownership is never proof of a commit.
         let flags = if pending {
@@ -262,6 +279,16 @@ impl SqliteState {
 
 #[async_trait]
 impl StateRepository for SqliteState {
+    async fn policy(&self, font_id: &str) -> Result<UpdatePolicy> {
+        Ok(self
+            .get_setting(&format!("update-policy:{font_id}"))?
+            .unwrap_or_default())
+    }
+
+    async fn set_policy(&self, font_id: &str, policy: UpdatePolicy) -> Result<()> {
+        self.set_setting(&format!("update-policy:{font_id}"), &policy)
+    }
+
     async fn commit_operation(
         &self,
         operation_id: &str,
@@ -311,6 +338,15 @@ impl StateRepository for SqliteState {
                     .execute("DELETE FROM installed_fonts WHERE font_id = ?1", [font_id])
                     .map_err(error)?;
             }
+        }
+        // Reinstalling the same catalog ID is a new grant, never an implicit opt-in.
+        if before.is_none() || after.is_none() {
+            transaction
+                .execute(
+                    "DELETE FROM settings WHERE key = ?1",
+                    [format!("update-policy:{font_id}")],
+                )
+                .map_err(error)?;
         }
         transaction.execute("INSERT INTO operation_receipts(operation_id, journal_digest, font_id, after_json) VALUES (?1, ?2, ?3, ?4)", params![operation_id, journal_digest, font_id, after_json]).map_err(error)?;
         transaction.commit().map_err(error)
@@ -443,6 +479,16 @@ mod recovery_open_tests {
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
     #[test]
+    fn retained_snapshot_without_database_is_not_a_first_run() -> TestResult {
+        let root = tempfile::tempdir()?;
+        std::fs::create_dir_all(root.path().join("backups/previous"))?;
+        let db = root.path().join("fontferry.db");
+        assert!(SqliteState::open(&db).is_err());
+        assert!(!db.exists());
+        Ok(())
+    }
+
+    #[test]
     fn pending_journal_does_not_create_missing_database() -> TestResult {
         let root = tempfile::tempdir()?;
         let journal = root.path().join("font-operation.json");
@@ -495,10 +541,23 @@ mod recovery_open_tests {
         )?;
         drop(connection);
         let state = SqliteState::open(&database)?;
+        state.set_setting("schedule-enabled", &true)?;
+        assert_eq!(state.policy("legacy-font").await?, UpdatePolicy::Manual);
+        state
+            .set_policy("legacy-font", UpdatePolicy::Paused)
+            .await?;
+        drop(state);
+        let state = SqliteState::open(&database)?;
         assert_eq!(
             state.get_installed(&installed.font_id).await?,
-            Some(installed)
+            Some(installed.clone())
         );
+        assert_eq!(state.policy("legacy-font").await?, UpdatePolicy::Paused);
+        assert_eq!(state.get_setting::<bool>("schedule-enabled")?, Some(true));
+        state
+            .commit_operation("uninstall", "digest", "legacy-font", Some(&installed), None)
+            .await?;
+        assert_eq!(state.policy("legacy-font").await?, UpdatePolicy::Manual);
         assert!(
             !state
                 .has_operation_receipt("absent", "digest", "legacy-font", None)

@@ -10,6 +10,7 @@
     InstalledFont,
     NetworkProbe,
     UpdateStatus,
+    UpdateMode,
   } from "./types";
 
   type Page = "dashboard" | "catalog" | "sources" | "activity" | "settings";
@@ -26,6 +27,7 @@
   let error = "";
   let query = "";
   let policy = "all";
+  let topic = "";
   let management = "all";
   let sortOrder = "name";
   let licenseAccepted = false;
@@ -238,7 +240,7 @@
     if (operation) return;
     operation = {
       kind: "check-fonts",
-      title: "正在检查所有字体",
+      title: "正在检查我的字体",
       detail: "正在连接字体来源并比较版本，请稍候。",
     };
     error = "";
@@ -345,7 +347,7 @@
     }
   }
 
-  async function remove(font: FontDefinition) {
+  async function remove(font: Pick<FontDefinition, "id" | "name">) {
     if (operation) return;
     if (!window.confirm(`卸载由字渡安装的 ${font.name}？`)) return;
     operation = { kind: "remove-font", title: `正在卸载 ${font.name}`, detail: "只移除由字渡管理的字体文件。" };
@@ -363,21 +365,44 @@
     }
   }
 
-  async function rollback(font: FontDefinition) {
-    if (operation) return;
+  async function rollback(font: Pick<FontDefinition, "id" | "name">) {
+    if (operation || !window.confirm(`将 ${font.name} 恢复到上一版？恢复前会暂停该字体的自动安装。`)) return;
+    candidate = null;
     operation = { kind: "rollback-font", title: `正在恢复 ${font.name}`, detail: "正在恢复上一版本，请稍候。" };
     error = "";
     message = "";
     try {
       await invoke("rollback_font", { fontId: font.id });
-      message = "已恢复上一版本";
       await load();
+      selectedVariants = installed(font.id)?.variantIds.slice() ?? [];
+      message = "已恢复上一版本，自动安装已暂停";
+    } catch (cause) {
+      await load();
+      error = [String(cause), error].filter(Boolean).join(" · ");
+    } finally {
+      operation = null;
+    }
+  }
+
+  async function setAutomatic(fontId: string, enabled: boolean) {
+    if (operation) return;
+    error = "";
+    message = "";
+    operation = { kind: "set-automatic", title: "保存更新方式", detail: selected?.name ?? "" };
+    try {
+      await invoke("set_automatic", { fontId, enabled });
+      data.updateModes = { ...data.updateModes, [fontId]: enabled ? "automatic" : "manual" };
+      message = enabled ? "已允许自动安装此字体的更新" : "已改为手动确认";
     } catch (cause) {
       error = String(cause);
     } finally {
       operation = null;
     }
   }
+
+  const modeLabels: Record<UpdateMode, string> = {
+    manual: "手动确认", automatic: "自动安装", paused: "已暂停", changed: "来源已变更",
+  };
 
   async function saveSource() {
     error = "";
@@ -434,7 +459,7 @@
         input: { enabled: scheduleEnabled },
       });
       data.scheduleEnabled = scheduleEnabled;
-      message = scheduleEnabled ? "每日自动更新已启用" : "每日自动更新已关闭";
+      message = scheduleEnabled ? "每日检查已启用" : "每日检查已关闭";
     } catch (cause) {
       try {
         data = await invoke<Dashboard>("dashboard");
@@ -536,11 +561,11 @@
   }
 
   $: filteredFonts = data.fonts.filter((font) => {
-    const text = `${font.name} ${font.id} ${font.description}`.toLowerCase();
+    const text = [font.name, font.id, font.description, ...(font.tags ?? []), ...(font.variants ?? []).map(v => v.name)].join(" ").toLowerCase();
     const managed = data.installed.some((item) => item.fontId === font.id);
     const hasUpdate = data.statuses.some((item) => item.fontId === font.id && item.updateAvailable);
     return (
-      text.includes(query.trim().toLowerCase()) &&
+      (!topic || font.tags?.includes(topic)) && text.includes(query.trim().toLowerCase()) &&
       (management === "all" || (management === "managed" && managed) || (management === "unmanaged" && !managed) || (management === "updates" && hasUpdate)) &&
       (policy === "all" || font.deliveryPolicy === policy)
     );
@@ -551,13 +576,19 @@
     }
     return left.name.localeCompare(right.name, "zh-CN", { numeric: true });
   });
-  $: updateCount = data.statuses.filter((item) => item.updateAvailable).length;
-  $: autoCount = data.statuses.filter(
-    (item) => item.updateAvailable && item.deliveryPolicy === "autoInstall",
-  ).length;
-  $: reminderCount = data.statuses.filter(
-    (item) => item.updateAvailable && item.deliveryPolicy === "notifyOnly",
-  ).length;
+  $: myFonts = data.installed.map(item => ({
+    item,
+    font: data.fonts.find(font => font.id === item.fontId),
+    update: data.statuses.find(status => status.fontId === item.fontId),
+    mode: data.updateModes?.[item.fontId] ?? "manual",
+  }));
+  $: tracked = (data.trackedIds ?? data.statuses.filter(item => item.currentVersion).map(item => item.fontId))
+    .filter(id => !data.installed.some(font => font.fontId === id))
+    .map(id => ({ font: data.fonts.find(f => f.id === id), status: data.statuses.find(s => s.fontId === id) }));
+  $: updateCount = data.statuses.filter(item => item.currentVersion && item.updateAvailable && !item.fromCache).length;
+  $: suggestions = ["smiley-sans", "maple-mono", "lxgw-wenkai", "inter"]
+    .flatMap(id => data.fonts.filter(font => font.id === id));
+  $: topics = [...new Set(data.fonts.flatMap(font => font.tags ?? []))];
 </script>
 
 <svelte:head>
@@ -576,7 +607,7 @@
       {#each navigation as item}
         <button class:active={page === item.id} onclick={() => (page = item.id)}>
           <span>{item.symbol}</span>{item.label}
-          {#if item.id === "activity" && updateCount}<b>{updateCount}</b>{/if}
+          {#if item.id === "dashboard" && updateCount}<b>{updateCount}</b>{/if}
         </button>
       {/each}
     </nav>
@@ -587,10 +618,12 @@
       <div>
         <h1>{navigation.find((item) => item.id === page)?.label}</h1>
       </div>
-      <button class="primary" onclick={checkAllUpdates} disabled={operation !== null}>
-        {#if operation?.kind === "check-fonts"}<span class="button-spinner"></span>{/if}
-        {operation?.kind === "check-fonts" ? "正在检查…" : "检查字体更新"}
-      </button>
+      {#if !loading && data.trackedIds?.length !== 0}
+        <button class="primary" onclick={checkAllUpdates} disabled={operation !== null}>
+          {#if operation?.kind === "check-fonts"}<span class="button-spinner"></span>{/if}
+          {operation?.kind === "check-fonts" ? "正在检查…" : "检查字体更新"}
+        </button>
+      {/if}
     </header>
 
     {#if error}
@@ -613,46 +646,67 @@
     {#if loading}
       <section class="loading"><div></div><p>正在读取字体状态…</p></section>
     {:else if page === "dashboard"}
-      <section class="metrics">
-        <article><small>已安装</small><strong>{data.installed.length}</strong><p>由字渡安装的字体</p></article>
-        <article class="accent"><small>可直接更新</small><strong>{autoCount}</strong><p>字渡可以下载并安装</p></article>
-        <article><small>需要手动更新</small><strong>{reminderCount}</strong><p>商业字体或没有公开下载</p></article>
-        <article><small>可选字体</small><strong>{data.fonts.length}</strong><p>字渡目前支持的字体</p></article>
-      </section>
-      <section class="panel">
-        <div class="panel-title"><div><h2>可用更新</h2><p>有新版本的字体会显示在这里</p></div></div>
-        <div class="rows">
-          {#each data.statuses.filter((item) => item.updateAvailable) as item}
-            {@const font = data.fonts.find((candidate) => candidate.id === item.fontId)}
-            {#if font}
-              <button class="font-row" onclick={() => openFont(font)}>
-                <span class="font-avatar">{font.name.slice(0, 1)}</span>
-                <span class="grow"><strong>{font.name}</strong><small>{font.versionProvider.type === "httpFingerprint" ? (item.currentVersion ? "官方下载页有变化" : "已检查官方下载页") : font.deliveryPolicy === "notifyOnly" ? "官方版本 " + item.availableVersion : (item.currentVersion ?? "未安装") + " → " + item.availableVersion}</small></span>
-                <span class:reminder={item.deliveryPolicy === "notifyOnly"} class="pill">
-                  {item.deliveryPolicy === "autoInstall" ? "可直接更新" : "手动更新"}
-                </span>
-                <span>›</span>
-              </button>
-            {/if}
-          {:else}
-            <div class="empty">
-              {#if failedChecks.length}
-                有来源检查失败，暂时无法确认全部字体的状态。
-              {:else if !data.statuses.length}
-                尚未检查字体版本。
-              {:else if data.statuses.some((item) => item.fromCache)}
-                上次检查未发现可用更新。可重新检查在线状态。
-              {:else}
-                暂时没有可用更新。
-              {/if}
-              {#if !data.installed.length}
-                <button class="quiet" onclick={() => (page = "catalog")}>浏览字体</button>
-              {/if}
-            </div>
+      {#if !myFonts.length}
+        <section class="first-use">
+          <p class="eyebrow">FONTFERRY　/　字渡</p>
+          <h2>从常用的字体开始</h2>
+          <p>直接从作者处获取，仅安装给当前用户。已有字体不会被接管。</p>
+          <button class="primary" onclick={() => (page = "catalog")}>浏览字体</button>
+        </section>
+        <section class="starter-grid" aria-label="推荐字体">
+          {#each suggestions as font}
+            <button onclick={() => openFont(font)}>
+              <small>{font.tags?.join(" · ") ?? font.id}</small>
+              <strong>{font.name}</strong>
+              <span>{font.description}</span>
+            </button>
           {/each}
-        </div>
-      </section>
+        </section>
+      {:else}
+        <section class="panel">
+          <div class="panel-title"><div><h2>我的字体 · {myFonts.length}</h2>
+            <p>{data.scheduleEnabled === null ? "每日检查状态待确认" : data.scheduleEnabled ? "每日检查已开启" : "每日检查已关闭"} · {updateCount} 项已确认更新</p></div>
+            <button class="quiet" onclick={() => (page = "catalog")}>浏览字体</button>
+          </div>
+          <div class="rows">
+            {#each myFonts as { item, font, update, mode } (item.fontId)}
+              {#if font}
+                <button class="font-row" onclick={() => openFont(font)}>
+                  <span class="font-avatar">{font.name.slice(0, 1)}</span>
+                  <span class="grow"><strong>{font.name}</strong>
+                    <small>{item.version} · {failedChecks.includes(item.fontId) ? "检查失败" : update?.packageIssue ? "规格不可用" : !update ? "尚未检查" : (update.fromCache ? "上次检查：" : "") + (update.updateAvailable ? "可更新至 " + update.availableVersion : !update.availableVersion ? "无可用版本" : "未发现更新")}</small>
+                  </span>
+                  {#if item.previous}<small>可恢复 {item.previous.version}</small>{/if}
+                  <span class="pill">{mode === "automatic" && !data.scheduleEnabled ? "等待每日检查" : modeLabels[mode]}</span>
+                </button>
+              {:else}
+                <div class="font-row">
+                  <span class="grow"><strong>{item.fontId} · {item.version}</strong><small>来源不可用，保留本机管理记录</small></span>
+                  {#if item.previous}<button class="quiet" disabled={!!operation} onclick={() => rollback({ id: item.fontId, name: item.fontId })}>恢复至 {item.previous.version}</button>{/if}
+                  <button class="quiet" disabled={!!operation} onclick={() => remove({ id: item.fontId, name: item.fontId })}>移除管理文件</button>
+                </div>
+              {/if}
+            {/each}
+          </div>
+        </section>
+      {/if}
+      {#if tracked.length}
+        <section class="panel tracked"><h2>版本提醒</h2>
+          {#each tracked as { font, status }}
+            {#if font}<button class="font-row" onclick={() => openFont(font)}>{font.name} · {failedChecks.includes(font.id) ? "检查失败" : !status ? "尚未检查" : (status.fromCache ? "上次检查：" : "") + (status.updateAvailable ? "有变化" : "未发现更新")}</button>{/if}
+          {/each}
+        </section>
+      {/if}
+      {#each failedChecks as id}
+        {@const font = data.fonts.find(f => f.id === id)}
+        {#if font && !myFonts.length && !suggestions.includes(font)}<button class="quiet" onclick={() => openFont(font)}>{font.name} · 重试</button>{/if}
+      {/each}
     {:else if page === "catalog"}
+      <div class="topics" role="group" aria-label="按用途筛选">
+        {#each ["", ...topics] as tag}
+          <button aria-pressed={topic === tag} onclick={() => (topic = tag)}>{tag || "全部"}</button>
+        {/each}
+      </div>
       <section class="toolbar catalog-toolbar">
         <input aria-label="搜索字体" bind:value={query} placeholder="搜索字体、ID 或描述…" />
         <select aria-label="管理状态" bind:value={management}>
@@ -667,8 +721,8 @@
         </select>
         <select aria-label="更新方式" bind:value={policy}>
           <option value="all">全部更新方式</option>
-          <option value="autoInstall">可直接更新</option>
-          <option value="notifyOnly">需要手动更新</option>
+          <option value="autoInstall">可安装</option>
+          <option value="notifyOnly">只提醒</option>
         </select>
       </section>
       <p class="catalog-summary">显示 {filteredFonts.length} / {data.fonts.length} 个字体来源 · 已由字渡管理 {data.installed.length} 个</p>
@@ -679,8 +733,8 @@
           <button class="font-card" onclick={() => openFont(font)}>
             <div class="card-top">
               <span class="font-avatar large">{font.name.slice(0, 1)}</span>
-              <span class:reminder={font.deliveryPolicy === "notifyOnly"} class="pill">
-                {font.deliveryPolicy === "autoInstall" ? "可直接更新" : "手动更新"}
+              <span title={font.tags?.join(" · ")} class:reminder={font.deliveryPolicy === "notifyOnly"} class="pill">
+                {font.deliveryPolicy === "autoInstall" ? "可安装" : "只提醒"}
               </span>
             </div>
             <h2>{font.name}</h2>
@@ -688,11 +742,11 @@
             <p>{font.description}</p>
             <footer>
               <span>{current ? `已管理 ${current.version}` : "未由字渡管理"}</span>
-              {#if update?.updateAvailable}<strong>有更新</strong>{/if}
+              {#if update?.currentVersion && update.updateAvailable}<strong>{update.fromCache ? "上次有更新" : "有更新"}</strong>{/if}
             </footer>
           </button>
         {:else}
-          <div class="empty catalog-empty"><strong>没有符合条件的字体</strong><p>试试其他名称，或清除筛选条件。</p><button class="quiet" onclick={() => { query = ""; policy = "all"; management = "all"; }}>清除筛选</button></div>
+          <div class="empty catalog-empty"><strong>没有符合条件的字体</strong><p>试试其他名称，或清除筛选条件。</p><button class="quiet" onclick={() => { query = ""; topic = ""; policy = "all"; management = "all"; }}>清除筛选</button></div>
         {/each}
       </section>
     {:else if page === "sources"}
@@ -752,9 +806,9 @@
           {/if}
         </article>
         <article class="panel">
-          <h2>每日自动更新</h2>
+          <h2>后台检查</h2>
           {#if data.scheduleEnabled === null}<p role="status">上次计划任务操作未完成，实际状态尚未确认。请选择目标状态并重新保存。</p>{/if}
-          <label class="switch-row"><span><strong>每天自动更新已管理的字体</strong><small>自动安装字渡管理字体的可用更新；只提醒的来源不会自动安装。关闭窗口后仍会运行。</small></span><input type="checkbox" bind:checked={scheduleEnabled} /></label>
+          <label class="switch-row"><span><strong>每天检查我的字体</strong><small>关闭窗口后仍会检查。默认只提醒，只有在字体详情中明确允许的字体才会自动安装。</small></span><input type="checkbox" bind:checked={scheduleEnabled} /></label>
           <button class="primary" onclick={setSchedule}>保存</button>
         </article>
         <article class="panel">
@@ -798,5 +852,6 @@
 </div>
 
 <FontDetails bind:selected bind:selectedVariants bind:manualVersion bind:licenseAccepted {message} {error} {operation}
+  mode={data.updateModes?.[selected?.id ?? ""] ?? "manual"} scheduleEnabled={data.scheduleEnabled} {setAutomatic}
   {candidate} {installFailureKind} {failedChecks} installedFonts={data.installed} statuses={data.statuses}
   {toggleVariant} {check} {previewInstall} {install} {configureNetwork} {remove} {rollback} {saveManualVersion} />

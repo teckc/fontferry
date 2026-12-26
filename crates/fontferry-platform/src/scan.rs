@@ -85,7 +85,10 @@ pub(crate) fn font_directories() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
-        let mut directories = vec![PathBuf::from("/Library/Fonts")];
+        let mut directories = vec![
+            PathBuf::from("/Library/Fonts"),
+            PathBuf::from("/System/Library/Fonts"),
+        ];
         if let Some(home) = env::var_os("HOME") {
             directories.push(PathBuf::from(home).join("Library").join("Fonts"));
         }
@@ -97,7 +100,12 @@ pub(crate) fn font_directories() -> Vec<PathBuf> {
             PathBuf::from("/usr/share/fonts"),
             PathBuf::from("/usr/local/share/fonts"),
         ];
-        if let Some(data) = env::var_os("XDG_DATA_HOME") {
+        if let Some(home) = env::var_os("HOME") {
+            directories.push(PathBuf::from(home).join(".fonts"));
+        }
+        if let Some(data) =
+            env::var_os("XDG_DATA_HOME").filter(|d| std::path::Path::new(d).is_absolute())
+        {
             directories.push(PathBuf::from(data).join("fonts"));
         } else if let Some(home) = env::var_os("HOME") {
             directories.push(

@@ -1,9 +1,12 @@
 <script lang="ts">
-  import type { FontDefinition, InstallCandidate, InstalledFont, UpdateStatus, Variant } from "../types";
+  import type { FontDefinition, InstallCandidate, InstalledFont, UpdateStatus, UpdateMode, Variant } from "../types";
   import type { Operation } from "../operations";
   export let selected: FontDefinition | null;
   export let selectedVariants: string[];
   export let manualVersion: string;
+  export let mode: UpdateMode;
+  export let scheduleEnabled: boolean | null | undefined;
+  export let setAutomatic: (id: string, enabled: boolean) => Promise<void>;
   export let operation: Operation | null;
   export let candidate: InstallCandidate | null;
   export let installFailureKind: string;
@@ -65,6 +68,18 @@
       {#if selected.versionProvider.channel === "prerelease"}<p class="muted">字体预发布</p>{/if}
       {#if update?.packageIssue}<p class="muted">该发布的当前规格不可用。{update.packageIssue}</p>{/if}
       {#if current}<p class="muted">字渡管理 {current.ownedFiles?.length ?? 0} 个字体文件，仅作用于当前用户。</p>{/if}
+      {#if current && selected.deliveryPolicy === "autoInstall"}
+        <label class="switch-row">
+          <span><strong>自动安装此字体的更新</strong>
+            <small>{mode === "paused" ? "恢复上一版后已暂停，需手动开启。" : mode === "changed" ? "来源或许可有变化，请核对后重新授权。" : "沿用已安装的字体包，可随时关闭。"}{!scheduleEnabled ? "需在设置中开启每日检查才会定时运行。" : ""}</small>
+          </span>
+          <input type="checkbox" checked={mode === "automatic"} disabled={!!operation || installFailureKind === "recovery"} onchange={event => {
+            const enabled = event.currentTarget.checked;
+            event.currentTarget.checked = !enabled;
+            void setAutomatic(selected!.id, enabled);
+          }} />
+        </label>
+      {/if}
       {#if update?.fromCache}
         <p class="muted">缓存的远程版本信息；{update?.checkedAt ? `检查时间：${new Date(update!.checkedAt!).toLocaleString()}` : "检查时间未知"}。本地安装状态已刷新。</p>
       {/if}

@@ -26,7 +26,6 @@ trait FontSystem: std::fmt::Debug + Send + Sync {
         Ok(())
     }
     fn directory(&self) -> Result<PathBuf>;
-    #[cfg(windows)]
     fn check_conflicts(
         &self,
         _prepared: &[PreparedFont],
@@ -57,17 +56,16 @@ impl FontSystem for NativeFontSystem {
     fn directory(&self) -> Result<PathBuf> {
         platform::install_directory()
     }
-    #[cfg(windows)]
     fn check_conflicts(&self, prepared: &[PreparedFont], owned: &BTreeSet<PathBuf>) -> Result<()> {
         let mut wanted = BTreeSet::new();
         for font in prepared {
-            wanted.extend(crate::font::windows_font_names(&font.path)?);
+            wanted.extend(crate::font::font_names(&font.path)?);
         }
         for root in crate::scan::font_directories()
             .into_iter()
             .filter(|root| root.is_dir())
         {
-            for entry in walkdir::WalkDir::new(root).max_depth(1) {
+            for entry in walkdir::WalkDir::new(root).follow_links(false) {
                 let entry = entry.map_err(|error| FontFerryError::Platform(error.to_string()))?;
                 let path = entry.path();
                 if !entry.file_type().is_file()
@@ -76,12 +74,10 @@ impl FontSystem for NativeFontSystem {
                 {
                     continue;
                 }
-                if crate::font::windows_font_names(path)
-                    .is_ok_and(|names| !names.is_disjoint(&wanted))
-                {
+                if crate::font::font_names(path).is_ok_and(|names| !names.is_disjoint(&wanted)) {
                     let filename = entry.file_name().to_string_lossy();
                     return Err(FontFerryError::FontRejected(format!(
-                        "系统中已有同名字体（{filename}）。请先在 Windows 字体设置中处理冲突，再重试"
+                        "系统中已有同名字体（{filename}）。请先在系统字体设置中处理冲突，再重试"
                     )));
                 }
             }
@@ -180,7 +176,7 @@ impl PlatformFontInstaller {
 
     fn begin(
         &self,
-        font: &FontDefinition,
+        font_id: &str,
         version: Option<&str>,
         prepared: &[PreparedFont],
         old: Option<&InstalledFont>,
@@ -198,7 +194,6 @@ impl PlatformFontInstaller {
             .into_iter()
             .flat_map(|item| item.owned_files.iter().cloned())
             .collect();
-        #[cfg(windows)]
         self.system.check_conflicts(prepared, &old_files)?;
         let mut target = BTreeMap::new();
         let mut sources = BTreeMap::new();
@@ -217,7 +212,7 @@ impl PlatformFontInstaller {
                 .unwrap_or("ttf")
                 .to_ascii_lowercase();
             // Full digest avoids prefix collisions; identical payloads share one managed path.
-            let mut path = directory.join(format!("{}-{hash}.{extension}", font.id));
+            let mut path = directory.join(format!("{font_id}-{hash}.{extension}"));
             // Reuse legacy managed names when their full content matches.
             if let Some(existing) = old_files
                 .iter()
@@ -243,7 +238,7 @@ impl PlatformFontInstaller {
         };
         let operation = Operation {
             operation_id: Some(Uuid::new_v4().to_string()),
-            font_id: font.id.clone(),
+            font_id: font_id.to_owned(),
             version: version.map(str::to_owned),
             old: old.cloned(),
             backup: backup.clone(),
@@ -510,7 +505,7 @@ impl FontInstaller for PlatformFontInstaller {
             previous.cloned(),
         );
         tokio::task::spawn_blocking(move || {
-            this.begin(&font, Some(&version), &prepared, previous.as_ref())
+            this.begin(&font.id, Some(&version), &prepared, previous.as_ref())
         })
         .await
         .map_err(|e| FontFerryError::State(e.to_string()))?
@@ -553,16 +548,10 @@ impl FontInstaller for PlatformFontInstaller {
 
     async fn restore(
         &self,
-        font: &FontDefinition,
         snapshot: &RollbackSnapshot,
         current: &InstalledFont,
     ) -> Result<InstallOutcome> {
-        let (this, font, snapshot, current) = (
-            self.clone(),
-            font.clone(),
-            snapshot.clone(),
-            current.clone(),
-        );
+        let (this, snapshot, current) = (self.clone(), snapshot.clone(), current.clone());
         tokio::task::spawn_blocking(move || {
             let manifest_path = snapshot.backup_directory.join("manifest.json");
             let manifest: Option<BTreeMap<PathBuf, String>> = if manifest_path.exists() {
@@ -613,7 +602,12 @@ impl FontInstaller for PlatformFontInstaller {
             if prepared.is_empty() {
                 return Err(FontFerryError::NoRollbackSnapshot);
             }
-            this.begin(&font, Some(&snapshot.version), &prepared, Some(&current))
+            this.begin(
+                &current.font_id,
+                Some(&snapshot.version),
+                &prepared,
+                Some(&current),
+            )
         })
         .await
         .map_err(|e| FontFerryError::State(e.to_string()))?
@@ -896,7 +890,9 @@ mod platform {
     use super::run;
 
     pub fn install_directory() -> Result<PathBuf> {
-        if let Some(data_home) = env::var_os("XDG_DATA_HOME") {
+        if let Some(data_home) =
+            env::var_os("XDG_DATA_HOME").filter(|d| std::path::Path::new(d).is_absolute())
+        {
             return Ok(PathBuf::from(data_home).join("fonts").join("fontferry"));
         }
         let home = env::var_os("HOME")
@@ -1231,7 +1227,8 @@ mod tests {
             let journal_before = fs::read(installer.journal())?;
             let registered_before = system.registered.lock().map_err(|e| e.to_string())?.clone();
             if replace_database {
-                let replacement = SqliteState::open(&root.path().join("unrelated.db"))?;
+                let unrelated = tempfile::tempdir()?;
+                let replacement = SqliteState::open(&unrelated.path().join("unrelated.db"))?;
                 assert!(installer.recover(&replacement).await.is_err());
             } else {
                 // A readable, structurally valid but cleared ownership ledger.
@@ -1708,11 +1705,11 @@ mod tests {
             variant_ids: Vec::new(),
             backup_directory: root.path().join("missing"),
         };
-        assert!(installer.restore(&font, &missing, &first).await.is_err());
+        assert!(installer.restore(&missing, &first).await.is_err());
         fs::create_dir(&missing.backup_directory)?;
-        assert!(installer.restore(&font, &missing, &first).await.is_err());
+        assert!(installer.restore(&missing, &first).await.is_err());
         fs::write(missing.backup_directory.join("broken.ttf"), b"broken")?;
-        assert!(installer.restore(&font, &missing, &first).await.is_err());
+        assert!(installer.restore(&missing, &first).await.is_err());
         assert!(first.owned_files.iter().all(|p| p.exists()));
         Ok(())
     }

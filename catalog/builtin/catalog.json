@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
-  "revision": "builtin-2026-11-24",
-  "generatedAt": "2026-11-24T00:00:00+08:00",
+  "revision": "builtin-2026-12-26",
+  "generatedAt": "2026-12-26T00:00:00+08:00",
   "fonts": [
     {
       "id": "maple-mono",
@@ -31,6 +31,10 @@
         "windows",
         "macos",
         "linux"
+      ],
+      "tags": [
+        "编程",
+        "中文"
       ],
       "variants": [
         {
@@ -468,6 +472,10 @@
         "windows",
         "macos",
         "linux"
+      ],
+      "tags": [
+        "中文",
+        "正文"
       ]
     },
     {
@@ -524,6 +532,10 @@
         "windows",
         "macos",
         "linux"
+      ],
+      "tags": [
+        "中文",
+        "正文"
       ]
     },
     {
@@ -577,6 +589,10 @@
         "windows",
         "macos",
         "linux"
+      ],
+      "tags": [
+        "中文",
+        "编程"
       ]
     },
     {
@@ -616,6 +632,10 @@
         "windows",
         "macos",
         "linux"
+      ],
+      "tags": [
+        "中文",
+        "标题"
       ]
     },
     {
@@ -646,6 +666,10 @@
         "windows",
         "macos",
         "linux"
+      ],
+      "tags": [
+        "中文",
+        "正文"
       ],
       "variants": [
         {
@@ -694,6 +718,10 @@
         "macos",
         "linux"
       ],
+      "tags": [
+        "中文",
+        "界面"
+      ],
       "variants": [
         {
           "id": "cn",
@@ -737,6 +765,9 @@
         "windows",
         "macos",
         "linux"
+      ],
+      "tags": [
+        "图标"
       ]
     },
     {
@@ -764,6 +795,556 @@
         "windows",
         "macos",
         "linux"
+      ],
+      "tags": [
+        "中文",
+        "界面"
+      ]
+    },
+    {
+      "id": "jetbrains-mono",
+      "name": "JetBrains Mono",
+      "description": "带连字的等宽字体，适合长时间阅读代码。",
+      "tags": [
+        "编程"
+      ],
+      "homepage": "https://github.com/JetBrains/JetBrainsMono",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/JetBrains/JetBrainsMono/blob/master/OFL.txt",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "JetBrains/JetBrainsMono",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "JetBrains/JetBrainsMono"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "name": "标准版 · 连字",
+          "description": "",
+          "default": true,
+          "assetPattern": "^JetBrainsMono-[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "JetBrainsMono-Regular.ttf",
+            "JetBrainsMono-Italic.ttf",
+            "JetBrainsMono-Bold.ttf",
+            "JetBrainsMono-BoldItalic.ttf"
+          ]
+        },
+        {
+          "id": "nl",
+          "name": "无连字",
+          "description": "",
+          "default": false,
+          "assetPattern": "^JetBrainsMono-[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "JetBrainsMonoNL-Regular.ttf",
+            "JetBrainsMonoNL-Italic.ttf",
+            "JetBrainsMonoNL-Bold.ttf",
+            "JetBrainsMonoNL-BoldItalic.ttf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "fira-code",
+      "name": "Fira Code",
+      "description": "用连字呈现常用运算符，包含五种静态字重。",
+      "tags": [
+        "编程"
+      ],
+      "homepage": "https://github.com/tonsky/FiraCode",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/tonsky/FiraCode/blob/master/LICENSE",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "tonsky/FiraCode",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "tonsky/FiraCode"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "name": "标准版",
+          "description": "",
+          "default": true,
+          "assetPattern": "^Fira_Code_v[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "FiraCode-Light.ttf",
+            "FiraCode-Regular.ttf",
+            "FiraCode-Medium.ttf",
+            "FiraCode-SemiBold.ttf",
+            "FiraCode-Bold.ttf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "inter",
+      "name": "Inter",
+      "description": "适合屏幕文字与产品界面的无衬线字体。",
+      "tags": [
+        "界面",
+        "正文"
+      ],
+      "homepage": "https://github.com/rsms/inter",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/rsms/inter/blob/master/LICENSE.txt",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "rsms/inter",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "rsms/inter"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "name": "标准版",
+          "description": "",
+          "default": true,
+          "assetPattern": "^Inter-[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "Inter-Regular.ttf",
+            "Inter-Italic.ttf",
+            "Inter-Medium.ttf",
+            "Inter-SemiBold.ttf",
+            "Inter-Bold.ttf",
+            "Inter-BoldItalic.ttf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "monaspace",
+      "name": "Monaspace",
+      "description": "五种等宽风格共享字符宽度，默认选择 Neon。",
+      "tags": [
+        "编程"
+      ],
+      "homepage": "https://github.com/githubnext/monaspace",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/githubnext/monaspace/blob/main/LICENSE",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "githubnext/monaspace",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "githubnext/monaspace"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "neon",
+          "name": "Neon",
+          "description": "",
+          "default": true,
+          "assetPattern": "^monaspace-static-v[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "MonaspaceNeon-Regular.otf",
+            "MonaspaceNeon-Italic.otf",
+            "MonaspaceNeon-Bold.otf",
+            "MonaspaceNeon-BoldItalic.otf"
+          ]
+        },
+        {
+          "id": "argon",
+          "name": "Argon",
+          "description": "",
+          "default": false,
+          "assetPattern": "^monaspace-static-v[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "MonaspaceArgon-Regular.otf",
+            "MonaspaceArgon-Italic.otf",
+            "MonaspaceArgon-Bold.otf",
+            "MonaspaceArgon-BoldItalic.otf"
+          ]
+        },
+        {
+          "id": "xenon",
+          "name": "Xenon",
+          "description": "",
+          "default": false,
+          "assetPattern": "^monaspace-static-v[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "MonaspaceXenon-Regular.otf",
+            "MonaspaceXenon-Italic.otf",
+            "MonaspaceXenon-Bold.otf",
+            "MonaspaceXenon-BoldItalic.otf"
+          ]
+        },
+        {
+          "id": "radon",
+          "name": "Radon",
+          "description": "",
+          "default": false,
+          "assetPattern": "^monaspace-static-v[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "MonaspaceRadon-Regular.otf",
+            "MonaspaceRadon-Italic.otf",
+            "MonaspaceRadon-Bold.otf",
+            "MonaspaceRadon-BoldItalic.otf"
+          ]
+        },
+        {
+          "id": "krypton",
+          "name": "Krypton",
+          "description": "",
+          "default": false,
+          "assetPattern": "^monaspace-static-v[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "MonaspaceKrypton-Regular.otf",
+            "MonaspaceKrypton-Italic.otf",
+            "MonaspaceKrypton-Bold.otf",
+            "MonaspaceKrypton-BoldItalic.otf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "source-sans",
+      "name": "Source Sans 3",
+      "description": "Adobe 西文无衬线字体，适合界面、说明和正文。",
+      "tags": [
+        "界面",
+        "正文"
+      ],
+      "homepage": "https://github.com/adobe-fonts/source-sans",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/adobe-fonts/source-sans/blob/release/LICENSE.md",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "adobe-fonts/source-sans",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "adobe-fonts/source-sans"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "name": "标准版",
+          "description": "",
+          "default": true,
+          "assetPattern": "^OTF-source-sans-[0-9.]+R\\.zip$"
+        }
+      ]
+    },
+    {
+      "id": "source-serif",
+      "name": "Source Serif 4",
+      "description": "与 Source Sans 搭配的西文衬线字体。",
+      "tags": [
+        "正文"
+      ],
+      "homepage": "https://github.com/adobe-fonts/source-serif",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/adobe-fonts/source-serif/blob/release/LICENSE.md",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "adobe-fonts/source-serif",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "adobe-fonts/source-serif"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "name": "标准版",
+          "description": "",
+          "default": true,
+          "assetPattern": "^source-serif-[0-9.]+_Desktop\\.zip$",
+          "archiveMembers": [
+            "SourceSerif4-Regular.otf",
+            "SourceSerif4-It.otf",
+            "SourceSerif4-Bold.otf",
+            "SourceSerif4-BoldIt.otf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lxgw-zhenkai",
+      "name": "霞鹜臻楷",
+      "description": "基于霞鹜文楷调整的较粗楷体，适合重点文字。",
+      "tags": [
+        "中文",
+        "标题"
+      ],
+      "homepage": "https://github.com/lxgw/LxgwZhenKai",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/lxgw/LxgwZhenKai/blob/main/OFL.txt",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "lxgw/LxgwZhenKai",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "lxgw/LxgwZhenKai"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "name": "标准版",
+          "description": "",
+          "default": true,
+          "assetPattern": "^LXGWZhenKaiSlabGB-Regular\\.ttf$"
+        }
+      ]
+    },
+    {
+      "id": "fusion-pixel",
+      "name": "缝合像素字体",
+      "description": "简体中文 12 像素等宽版本，适合复古界面与标题。",
+      "tags": [
+        "中文",
+        "标题",
+        "界面"
+      ],
+      "homepage": "https://github.com/TakWolf/fusion-pixel-font",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/TakWolf/fusion-pixel-font/blob/master/LICENSE-OFL",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "TakWolf/fusion-pixel-font",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "TakWolf/fusion-pixel-font"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "name": "标准版",
+          "description": "",
+          "default": true,
+          "assetPattern": "^fusion-pixel-font-12px-monospaced-ttf-v[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "fusion-pixel-12px-monospaced-zh_hans.ttf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "lxgw-bright",
+      "name": "LXGW Bright",
+      "description": "霞鹜文楷搭配 Ysabeau 的中西文混排字体。",
+      "tags": [
+        "中文",
+        "正文"
+      ],
+      "homepage": "https://github.com/lxgw/LxgwBright",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/lxgw/LxgwBright/blob/main/OFL.txt",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "lxgw/LxgwBright",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "lxgw/LxgwBright"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "standard",
+          "name": "标准版",
+          "description": "",
+          "default": true,
+          "assetPattern": "^LXGWBrightGB\\.7z$"
+        }
+      ]
+    },
+    {
+      "id": "cascadia-code",
+      "name": "Cascadia Code",
+      "description": "微软终端等宽字体，默认安装带连字的静态版本。",
+      "tags": [
+        "编程"
+      ],
+      "homepage": "https://github.com/microsoft/cascadia-code",
+      "license": {
+        "name": "SIL Open Font License 1.1",
+        "url": "https://github.com/microsoft/cascadia-code/blob/main/LICENSE",
+        "spdx": "OFL-1.1",
+        "revision": "OFL-1.1",
+        "requiresAcceptance": false,
+        "redistributionAllowed": true
+      },
+      "versionProvider": {
+        "type": "githubRelease",
+        "repository": "microsoft/cascadia-code",
+        "channel": "stable"
+      },
+      "artifactProvider": {
+        "type": "githubAsset",
+        "repository": "microsoft/cascadia-code"
+      },
+      "deliveryPolicy": "autoInstall",
+      "versionPolicy": {},
+      "platforms": [
+        "windows",
+        "macos",
+        "linux"
+      ],
+      "variants": [
+        {
+          "id": "code",
+          "name": "Code · 连字",
+          "description": "",
+          "default": true,
+          "assetPattern": "^CascadiaCode-[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "CascadiaCode-Regular.ttf",
+            "CascadiaCode-Italic.ttf",
+            "CascadiaCode-Bold.ttf",
+            "CascadiaCode-BoldItalic.ttf"
+          ]
+        },
+        {
+          "id": "mono",
+          "name": "Mono · 无连字",
+          "description": "",
+          "default": false,
+          "assetPattern": "^CascadiaCode-[0-9.]+\\.zip$",
+          "archiveMembers": [
+            "CascadiaMono-Regular.ttf",
+            "CascadiaMono-Italic.ttf",
+            "CascadiaMono-Bold.ttf",
+            "CascadiaMono-BoldItalic.ttf"
+          ]
+        }
       ]
     }
   ]

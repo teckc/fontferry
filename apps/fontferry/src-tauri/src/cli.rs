@@ -83,7 +83,13 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
             let mut reminders = Vec::new();
             for font in state.engine.fonts() {
                 let managed = installed_by_id.contains_key(&font.id);
-                let observed = state.state.get_observed(&font.id).await?.is_some();
+                let observed = state
+                    .state
+                    .get_observed(&font.id)
+                    .await?
+                    .is_some_and(|item| {
+                        item.manual_version.is_some() || item.detected_version.is_some()
+                    });
                 if !managed && !observed {
                     continue;
                 }
@@ -99,11 +105,20 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
                         continue;
                     }
                 };
+                super::commands::cache_status(&state.state, &status)?;
+                if let Some(issue) = &status.package_issue {
+                    failures += 1;
+                    state.engine.record_failure(&font.id, issue).await?;
+                    continue;
+                }
                 if !status.update_available || status.current_version.is_none() {
                     continue;
                 }
-                if status.delivery_policy == DeliveryPolicy::AutoInstall {
-                    match state.engine.update_installed(&font.id).await {
+                if managed
+                    && status.delivery_policy == DeliveryPolicy::AutoInstall
+                    && state.engine.update_mode(&font.id).await? == "automatic"
+                {
+                    match state.engine.update_installed(&status).await {
                         Ok(Some(installed)) => {
                             println!("{} -> {}", installed.font_id, installed.version)
                         }
@@ -113,19 +128,36 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
                             eprintln!("{}: {error}", font.id);
                         }
                     }
-                } else {
+                } else if state.engine.update_mode(&font.id).await? != "paused" {
                     println!("{}: update available (notification only)", font.id);
-                    reminders.push(font.name);
+                    let key = format!("last-notified:{}", font.id);
+                    if !arguments.headless
+                        || state.state.get_setting::<String>(&key)? != status.available_version
+                    {
+                        reminders.push((font.name, key, status.available_version));
+                    }
                 }
             }
             if arguments.headless && !reminders.is_empty() {
                 let summary = format!("{} 个字体有可用更新", reminders.len());
-                let body = reminders.join("、");
-                let _notification_result = notify_rust::Notification::new()
+                let body = reminders
+                    .iter()
+                    .map(|(name, _, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let notification = notify_rust::Notification::new()
                     .summary(&summary)
                     .body(&body)
                     .appname("FontFerry")
                     .show();
+                match notification {
+                    Ok(_) => {
+                        for (_, key, version) in reminders {
+                            state.state.set_setting(&key, &version)?;
+                        }
+                    }
+                    Err(error) => eprintln!("无法发送更新提醒：{error}"),
+                }
             }
             if failures > 0 {
                 if arguments.headless {

@@ -134,10 +134,18 @@ pub trait FontInstaller: Send + Sync {
 
     async fn restore(
         &self,
-        font: &FontDefinition,
         snapshot: &RollbackSnapshot,
         current: &InstalledFont,
     ) -> Result<InstallOutcome>;
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdatePolicy {
+    #[default]
+    Manual,
+    Automatic(String),
+    Paused,
 }
 
 #[async_trait]
@@ -167,6 +175,8 @@ pub trait StateRepository: Send + Sync {
         Ok(false)
     }
 
+    async fn policy(&self, font_id: &str) -> Result<UpdatePolicy>;
+    async fn set_policy(&self, font_id: &str, policy: UpdatePolicy) -> Result<()>;
     async fn list_installed(&self) -> Result<Vec<InstalledFont>>;
     async fn get_installed(&self, font_id: &str) -> Result<Option<InstalledFont>>;
     async fn save_installed(&self, installed: &InstalledFont) -> Result<()>;

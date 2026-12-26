@@ -116,13 +116,12 @@ header h1 { margin: 0; font: 700 31px Georgia, "Songti SC", serif; }
 .primary:hover { filter: brightness(1.12); }
 button:disabled { cursor: default; opacity: .5; }
 
-.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
-.metrics article, .panel, .font-card { background: var(--surface); border: 1px solid var(--border); border-radius: 13px; box-shadow: 0 4px 18px var(--shadow); }
-.metrics article { min-height: 145px; padding: 20px; }
-.metrics article.accent { background: var(--accent-soft); border-color: var(--border-strong); }
-.metrics small { color: var(--muted); font-weight: 700; }
-.metrics strong { display: block; margin: 12px 0 6px; font: 700 37px Georgia, serif; }
-.metrics p { margin: 0; color: var(--faint); font-size: 12px; font-weight: 600; }
+.panel, .font-card { background: var(--surface); border: 1px solid var(--border); border-radius: 13px; box-shadow: 0 4px 18px var(--shadow); }
+
+
+
+
+
 .panel { padding: 22px; }
 .panel-title { display: flex; align-items: start; justify-content: space-between; margin-bottom: 17px; }
 .panel h2, .panel-title h2 { margin-bottom: 4px; font-size: 16px; font-weight: 750; }
@@ -221,7 +220,7 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .danger-zone button { border: 0; background: transparent; color: var(--error-text); font-size: 11px; cursor: pointer; }
 
 @media (max-width: 1050px) {
-  .metrics { grid-template-columns: 1fr 1fr; }
+
   .catalog-grid { grid-template-columns: 1fr 1fr; }
   main { padding-inline: 30px; }
 }
@@ -233,3 +232,21 @@ input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px v
 .license-consent { display: flex; gap: 10px; align-items: start; margin: 0 0 20px; font-size: 12px; line-height: 1.6; }
 .license-consent input { width: auto; min-height: auto; margin-top: 3px; }
 button:disabled { cursor: not-allowed; opacity: .5; }
+
+.first-use { border-block: 1px solid var(--border-strong); padding: 36px 0; margin-bottom: 24px; }
+.first-use h2 { font-size: clamp(26px, 3vw, 42px); letter-spacing: .04em; margin: 8px 0; }
+.first-use p { color: var(--muted); }
+.first-use .eyebrow { font: 600 11px system-ui; letter-spacing: .16em; }
+.starter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.starter-grid button { display: grid; align-content: start; gap: 8px; padding: 22px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); text-align: left; cursor: pointer; }
+.starter-grid strong { font: 700 22px Georgia, "Songti SC", serif; }
+.starter-grid small, .starter-grid span { font-size: 13px; color: var(--muted); }
+.starter-grid button:hover, .topics button:hover { background: var(--hover); }
+.tracked { margin-top: 20px; }
+.topics { display: flex; gap: 6px; margin-bottom: 16px; flex-wrap: wrap; }
+.topics button { padding: 7px 14px; cursor: pointer; background: transparent; border: 1px solid var(--border); border-radius: 20px; font-size: 14px; }
+.topics button[aria-pressed="true"] { color: var(--button-text); background: var(--button); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.font-row .grow { overflow-wrap: anywhere; }
+.font-row > small { font-size: 12px; color: var(--muted); }
+.switch-row input { min-height: 19px; cursor: pointer; }

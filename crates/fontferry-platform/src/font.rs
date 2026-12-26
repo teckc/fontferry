@@ -361,8 +361,7 @@ pub fn inspect_font_file(path: &Path) -> Result<PreparedFont> {
     })
 }
 
-#[cfg(windows)]
-pub(crate) fn windows_font_names(path: &Path) -> Result<std::collections::BTreeSet<String>> {
+pub(crate) fn font_names(path: &Path) -> Result<std::collections::BTreeSet<String>> {
     let bytes = read_font_bytes(path)?;
     let mut names = std::collections::BTreeSet::new();
     for index in 0..ttf_parser::fonts_in_collection(&bytes).unwrap_or(1) {

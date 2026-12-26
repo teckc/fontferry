@@ -51,10 +51,12 @@ impl std::fmt::Debug for AppState {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Dashboard {
+    tracked_ids: Vec<String>,
     fonts: Vec<FontDefinition>,
     installed: Vec<InstalledFont>,
     statuses: Vec<UpdateStatus>,
     activities: Vec<fontferry_core::Activity>,
+    update_modes: std::collections::BTreeMap<String, &'static str>,
     schedule_enabled: Option<bool>,
     update_channel: String,
     github_proxy_port: Option<NonZeroU16>,
@@ -152,6 +154,7 @@ fn run_gui() -> Result<()> {
             commands::rollback_font,
             commands::save_source,
             commands::set_schedule,
+            commands::set_automatic,
             commands::set_manual_version,
             commands::set_update_channel,
             commands::set_github_proxy_port,
@@ -176,17 +179,14 @@ fn create_state() -> Result<AppState> {
     )
     .context("load catalog")?;
     let mut fonts = catalog.fonts;
+    let _startup = fontferry_core::acquire_operation_lock(&paths.data.join("operations.lock"))?;
     let state = Arc::new(SqliteState::open(&paths.database())?);
     if let Some(observed) = scan_font_awesome() {
         state.save_scan_result(observed)?;
     }
     for source in state.list_user_sources()? {
-        if fonts.iter().any(|font| font.id == source.id) {
-            anyhow::bail!(
-                "user source {} conflicts with catalog; rename the user source before starting",
-                source.id
-            );
-        }
+        // A newly added built-in must not replace an existing user-defined source.
+        fonts.retain(|font| font.id != source.id);
         fonts.push(source);
     }
     let github_proxy_port = state

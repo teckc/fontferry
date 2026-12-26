@@ -113,7 +113,7 @@ test("shows progress while checking font updates", async ({ page }) => {
   const checkButton = page.getByRole("button", { name: "检查字体更新" });
   await checkButton.click();
 
-  await expect(page.getByTestId("operation-status")).toContainText("正在检查所有字体");
+  await expect(page.getByTestId("operation-status")).toContainText("正在检查我的字体");
   await expect(page.getByRole("button", { name: "正在检查…" })).toBeDisabled();
   await expect(page.getByText("字体更新检查完成")).toBeVisible();
   await expect(page.getByTestId("operation-status")).toBeHidden();

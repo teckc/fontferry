@@ -9,8 +9,8 @@ use uuid::Uuid;
 use crate::{
     Activity, ActivityLevel, ArtifactSource, DeliveryPolicy, FontDefinition, FontFerryError,
     FontInstaller, FontPreparer, InstallCandidate, InstalledFont, Release, ReleaseChannel,
-    ReleaseSource, Result, StateRepository, candidate::install_candidate, is_update_available,
-    select_latest,
+    ReleaseSource, Result, StateRepository, UpdatePolicy, candidate::install_candidate,
+    is_update_available, select_latest,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -22,6 +22,8 @@ pub struct UpdateStatus {
     pub update_available: bool,
     #[serde(default)]
     pub package_issue: Option<String>,
+    #[serde(skip)]
+    pub candidate_id: Option<String>,
     pub delivery_policy: DeliveryPolicy,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub checked_at: Option<OffsetDateTime>,
@@ -42,7 +44,6 @@ impl UpdateStatus {
                         is_update_available(current, available)
                     }
                 }
-                (None, Some(_)) => !fingerprint,
                 _ => false,
             };
     }
@@ -154,21 +155,16 @@ impl FontEngine {
                         .or(item.detected_version.as_ref())
                 })
             });
-        let package_issue = latest.and_then(|release| {
-            if !matches!(
-                font.artifact_provider,
-                Some(crate::ArtifactProvider::GitHubAsset { .. })
-            ) {
-                return None;
-            }
-            if font.variants.is_empty() {
-                return None;
-            }
-            let variants = update_variants(font, installed.as_ref());
-            crate::select_release_assets(font, release, &variants)
-                .err()
-                .map(|error| error.to_string())
-        });
+        let candidate = latest
+            .filter(|_| font.delivery_policy == DeliveryPolicy::AutoInstall)
+            .map(|release| {
+                install_candidate(font, release, &update_variants(font, installed.as_ref()))
+            })
+            .transpose();
+        let (candidate_id, package_issue) = match candidate {
+            Ok(candidate) => (candidate.map(|item| item.identity), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         let available = latest.map(|item| item.version.as_str());
         Ok(UpdateStatus {
             font_id: font_id.to_owned(),
@@ -180,13 +176,10 @@ impl FontEngine {
                         crate::VersionProvider::HttpFingerprint { .. } => current != available,
                         _ => is_update_available(current, available),
                     },
-                    (None, Some(_)) => !matches!(
-                        font.version_provider,
-                        crate::VersionProvider::HttpFingerprint { .. }
-                    ),
                     _ => false,
                 },
             package_issue,
+            candidate_id,
             delivery_policy: font.delivery_policy,
             checked_at: Some(OffsetDateTime::now_utc()),
             from_cache: false,
@@ -385,39 +378,72 @@ impl FontEngine {
         })
     }
 
-    /// Scheduled updates read the current variant selection and version under the operation lock.
-    pub async fn update_installed(&self, font_id: &str) -> Result<Option<InstalledFont>> {
+    fn grant(font: &FontDefinition) -> Result<UpdatePolicy> {
+        use sha2::{Digest, Sha256};
+        let source = serde_json::to_vec(font).map_err(|e| FontFerryError::State(e.to_string()))?;
+        Ok(UpdatePolicy::Automatic(hex::encode(Sha256::digest(source))))
+    }
+
+    pub async fn update_mode(&self, font_id: &str) -> Result<&'static str> {
+        Ok(match self.state.policy(font_id).await? {
+            UpdatePolicy::Manual => "manual",
+            UpdatePolicy::Paused => "paused",
+            policy @ UpdatePolicy::Automatic(_) => match self.catalog.get(font_id) {
+                Some(font) if Self::grant(font)? == policy => "automatic",
+                _ => "changed",
+            },
+        })
+    }
+
+    pub async fn set_automatic(&self, font_id: &str, enabled: bool) -> Result<()> {
+        let _guard = self.operation_lock.lock().await;
+        let _process_guard = self.acquire_operation_lock()?;
+        self.installer.recover(self.state.as_ref()).await?;
+        if self.state.get_installed(font_id).await?.is_none() {
+            return Err(FontFerryError::UnknownFont(font_id.into()));
+        }
+        let policy = if enabled {
+            let font = self.font(font_id)?;
+            if font.delivery_policy != DeliveryPolicy::AutoInstall {
+                return Err(FontFerryError::ReminderOnly);
+            }
+            Self::grant(font)?
+        } else {
+            UpdatePolicy::Manual
+        };
+        self.state.set_policy(font_id, policy).await
+    }
+
+    /// Only a live check can authorize a candidate; cached statuses omit its identity.
+    pub async fn update_installed(&self, status: &UpdateStatus) -> Result<Option<InstalledFont>> {
+        let font_id = &status.font_id;
         let _guard = self.operation_lock.lock().await;
         let _process_guard = self.acquire_operation_lock()?;
         self.installer.recover(self.state.as_ref()).await?;
         let Some(current) = self.state.get_installed(font_id).await? else {
             return Ok(None);
         };
-        let status = match self.check_font(font_id).await {
-            Ok(status) => status,
-            Err(error) => {
-                self.report_activity(
-                    Some(font_id.into()),
-                    ActivityLevel::Error,
-                    error.to_string(),
-                )
-                .await;
-                return Err(error);
-            }
-        };
-        if !status.update_available {
+        if self.update_mode(font_id).await? != "automatic"
+            || !status.update_available
+            || status.from_cache
+            || status.current_version.as_ref() != Some(&current.version)
+        {
             return Ok(None);
         }
+        let expected = status
+            .candidate_id
+            .as_deref()
+            .ok_or(FontFerryError::CandidateChanged)?;
         let variants = update_variants(self.font(font_id)?, Some(&current));
         match self
             .install_inner(
                 InstallRequest {
                     font_id: font_id.into(),
-                    version: status.available_version,
+                    version: status.available_version.clone(),
                     variant_ids: variants,
                     accept_license: false,
                 },
-                None,
+                Some(expected),
                 &|_| {},
             )
             .await
@@ -519,7 +545,9 @@ impl FontEngine {
     }
 
     async fn rollback_inner(&self, font_id: &str) -> Result<InstalledFont> {
-        let font = self.font(font_id)?.clone();
+        if !crate::valid_font_id(font_id) {
+            return Err(FontFerryError::UnknownFont(font_id.into()));
+        }
         let current = self
             .state
             .get_installed(font_id)
@@ -529,7 +557,9 @@ impl FontEngine {
             .previous
             .as_ref()
             .ok_or(FontFerryError::NoRollbackSnapshot)?;
-        let outcome = self.installer.restore(&font, snapshot, &current).await?;
+        // A failed restore must not re-enable an update the user just rejected.
+        self.state.set_policy(font_id, UpdatePolicy::Paused).await?;
+        let outcome = self.installer.restore(snapshot, &current).await?;
         let restored = InstalledFont {
             font_id: current.font_id,
             version: snapshot.version.clone(),
@@ -811,7 +841,6 @@ mod tests {
 
         async fn restore(
             &self,
-            _font: &FontDefinition,
             _snapshot: &RollbackSnapshot,
             _current: &InstalledFont,
         ) -> Result<InstallOutcome> {
@@ -830,11 +859,25 @@ mod tests {
         installed: Mutex<Option<InstalledFont>>,
         fail_commit: bool,
         fail_activity: bool,
+        policy: Mutex<UpdatePolicy>,
+        fail_policy: std::sync::atomic::AtomicBool,
         activities: Mutex<Vec<Activity>>,
     }
 
     #[async_trait]
     impl StateRepository for FailingState {
+        async fn policy(&self, _: &str) -> Result<UpdatePolicy> {
+            Ok(self.policy.lock().await.clone())
+        }
+
+        async fn set_policy(&self, _: &str, policy: UpdatePolicy) -> Result<()> {
+            if self.fail_policy.load(Ordering::SeqCst) {
+                return Err(FontFerryError::State("injected policy failure".into()));
+            }
+            *self.policy.lock().await = policy;
+            Ok(())
+        }
+
         async fn list_installed(&self) -> Result<Vec<InstalledFont>> {
             Ok(Vec::new())
         }
@@ -884,6 +927,7 @@ mod tests {
             id: "test-font".into(),
             name: "Test Font".into(),
             description: "Test".into(),
+            tags: Vec::new(),
             homepage: Url::parse("https://example.com")?,
             license: LicensePolicy {
                 name: "OFL".into(),
@@ -1127,7 +1171,16 @@ mod tests {
             backup_directory: staging.path().join("snapshot"),
         });
         state.save_installed(&with_backup).await?;
+        assert_eq!(engine.update_mode("test-font").await?, "manual");
+        engine.set_automatic("test-font", true).await?;
+        state.fail_policy.store(true, Ordering::SeqCst);
+        assert!(engine.rollback("test-font").await.is_err());
+        assert_eq!(state.get_installed("test-font").await?, Some(with_backup));
+        state.fail_policy.store(false, Ordering::SeqCst);
         let restored = engine.rollback("test-font").await?;
+        assert_eq!(engine.update_mode("test-font").await?, "paused");
+        let pending = engine.check_font("test-font").await?;
+        assert!(engine.update_installed(&pending).await?.is_none());
         assert_eq!(restored.version, "1.0.0");
         assert_eq!(state.get_installed("test-font").await?, Some(restored));
         engine.uninstall("test-font").await?;
@@ -1170,7 +1223,19 @@ mod tests {
             state.clone(),
             staging.path().into(),
         );
-        assert!(engine.update_installed("test-font").await.is_err());
+        engine.set_automatic("test-font", true).await?;
+        let pending = UpdateStatus {
+            font_id: "test-font".into(),
+            current_version: Some("1.0".into()),
+            available_version: Some("2.0".into()),
+            update_available: true,
+            candidate_id: Some("selected".into()),
+            package_issue: None,
+            delivery_policy: DeliveryPolicy::AutoInstall,
+            checked_at: None,
+            from_cache: false,
+        };
+        assert!(engine.update_installed(&pending).await.is_err());
         let activities = state.activities.lock().await;
         assert!(
             activities
@@ -1252,6 +1317,7 @@ mod status_tests {
             available_version: Some("1.10".into()),
             update_available: true,
             package_issue: None,
+            candidate_id: None,
             delivery_policy: DeliveryPolicy::AutoInstall,
             checked_at: Some(OffsetDateTime::UNIX_EPOCH),
             from_cache: false,
@@ -1262,6 +1328,7 @@ mod status_tests {
         assert!(status.update_available);
         status.refresh_local(None, false);
         assert!(status.current_version.is_none());
+        assert!(!status.update_available);
         assert_eq!(status.checked_at, Some(OffsetDateTime::UNIX_EPOCH));
         assert!(status.from_cache);
     }
@@ -1273,6 +1340,7 @@ mod status_tests {
             available_version: Some("a".into()),
             update_available: false,
             package_issue: None,
+            candidate_id: None,
             delivery_policy: DeliveryPolicy::NotifyOnly,
             checked_at: None,
             from_cache: false,

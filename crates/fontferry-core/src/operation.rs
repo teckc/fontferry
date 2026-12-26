@@ -27,7 +27,7 @@ impl Drop for OperationGuard {
     }
 }
 
-pub(crate) fn acquire(path: &Path) -> Result<OperationGuard> {
+pub fn acquire(path: &Path) -> Result<OperationGuard> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)

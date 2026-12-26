@@ -25,7 +25,20 @@ pub(super) async fn dashboard(
         .state
         .list_activity(100)
         .map_err(|error| error.to_string())?;
+    let mut update_modes = std::collections::BTreeMap::new();
+    for item in &installed {
+        update_modes.insert(
+            item.font_id.clone(),
+            state
+                .engine
+                .update_mode(&item.font_id)
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+    }
     Ok(Dashboard {
+        tracked_ids: tracked_ids(&state, &installed).await?,
+        update_modes,
         fonts: state.engine.fonts(),
         installed,
         statuses,
@@ -58,16 +71,41 @@ pub(super) async fn check_font(
     Ok(status)
 }
 
+async fn tracked_ids(
+    state: &AppState,
+    managed: &[InstalledFont],
+) -> std::result::Result<Vec<String>, String> {
+    let mut font_ids = Vec::new();
+    for font in state.engine.fonts() {
+        if managed.iter().any(|item| item.font_id == font.id)
+            || state
+                .state
+                .get_observed(&font.id)
+                .await
+                .map_err(|e| e.to_string())?
+                .is_some_and(|item| {
+                    item.manual_version.is_some() || item.detected_version.is_some()
+                })
+        {
+            font_ids.push(font.id);
+        }
+    }
+    Ok(font_ids)
+}
+
 #[tauri::command]
 pub(super) async fn check_updates(
     state: State<'_, AppState>,
 ) -> std::result::Result<UpdateCheckResult, String> {
-    let font_ids = state
-        .engine
-        .fonts()
-        .into_iter()
-        .map(|font| font.id)
-        .collect::<Vec<_>>();
+    let managed = state
+        .state
+        .list_installed()
+        .await
+        .map_err(|e| e.to_string())?;
+    let font_ids = tracked_ids(&state, &managed).await?;
+    if font_ids.is_empty() {
+        return Err("还没有需要检查的字体。请在字体目录中选择字体查看版本。".into());
+    }
     let checks = font_ids
         .iter()
         .map(|font_id| state.engine.check_font(font_id));
@@ -97,7 +135,7 @@ fn status_cache_key(font_id: &str) -> String {
     format!("update-status:{font_id}")
 }
 
-fn cache_status(state: &SqliteState, status: &UpdateStatus) -> Result<()> {
+pub(super) fn cache_status(state: &SqliteState, status: &UpdateStatus) -> Result<()> {
     state.set_setting(&status_cache_key(&status.font_id), status)?;
     Ok(())
 }
@@ -203,6 +241,19 @@ pub(super) async fn save_source(
     definition: FontDefinition,
     state: State<'_, AppState>,
 ) -> std::result::Result<(), String> {
+    let _guard = state
+        .engine
+        .acquire_operation_lock()
+        .map_err(|error| error.to_string())?;
+    if state
+        .state
+        .get_installed(&definition.id)
+        .await
+        .map_err(|e| e.to_string())?
+        .is_some()
+    {
+        return Err("该 ID 已关联受管字体，请另选 ID，避免更换更新来源".into());
+    }
     let user_ids: Vec<_> = state
         .state
         .list_user_sources()
@@ -219,6 +270,19 @@ pub(super) async fn save_source(
         .state
         .save_user_source(&definition)
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(super) async fn set_automatic(
+    font_id: String,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> std::result::Result<(), String> {
+    state
+        .engine
+        .set_automatic(&font_id, enabled)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
