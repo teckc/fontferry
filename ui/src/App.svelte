@@ -832,10 +832,10 @@
           {#if returnFontId}<button class="quiet" onclick={returnToFont} disabled={operation !== null || savingProxy}>返回字体详情</button>{/if}
           <form class="form" onsubmit={saveGithubProxy}>
             <label>本机 HTTP 代理端口
-              <input type="number" min="1" max="65535" step="1" placeholder="例如 7890"
+              <input type="number" min="1" max="65535" step="1" placeholder="自动（推荐）"
                 bind:value={githubProxyPort} aria-describedby="github-proxy-help" disabled={savingProxy} />
             </label>
-            <p id="github-proxy-help" class="muted">留空使用默认网络。填写 FlClash 等代理的 HTTP 或混合端口，保存后重启字渡。</p>
+            <p id="github-proxy-help" class="muted">留空会跟随系统网络，兼容常见 TUN / Fake-IP 模式。仅在需要指定本机 HTTP 或混合代理时填写端口，保存后重启字渡。</p>
             <button class="primary" type="submit" disabled={savingProxy || operation !== null || (githubProxyPort ?? null) === (data.githubProxyPort ?? null)}>保存代理设置</button>
             <button class="quiet" type="button" onclick={testGithubNetwork} disabled={savingProxy || operation !== null}>测试连接</button>
           </form>

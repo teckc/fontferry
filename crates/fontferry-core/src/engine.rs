@@ -162,7 +162,14 @@ impl FontEngine {
             })
             .transpose();
         let (candidate_id, package_issue) = match candidate {
-            Ok(candidate) => (candidate.map(|item| item.identity), None),
+            // The public release page lacks GitHub asset IDs. Only manual
+            // installation may use it, after the user confirms the files.
+            Ok(candidate) => (
+                candidate
+                    .filter(|item| !item.via_release_page)
+                    .map(|item| item.identity),
+                None,
+            ),
             Err(error) => (None, Some(error.to_string())),
         };
         let available = latest.map(|item| item.version.as_str());
@@ -757,6 +764,22 @@ mod tests {
         }
     }
 
+    struct PageReleases;
+
+    #[async_trait]
+    impl ReleaseSource for PageReleases {
+        async fn releases(
+            &self,
+            font: &FontDefinition,
+            provider: &VersionProvider,
+        ) -> Result<Vec<Release>> {
+            let mut releases = StaticReleases.releases(font, provider).await?;
+            releases[0].assets[0].id = None;
+            releases[0].assets[0].size = 0;
+            Ok(releases)
+        }
+    }
+
     struct ReplacedAsset(AtomicUsize);
 
     #[async_trait]
@@ -1011,6 +1034,45 @@ mod tests {
                 .version,
             "2.0.0"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn page_preview_does_not_authorize_background_install()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let staging = tempfile::tempdir()?;
+        let mut definition = font(DeliveryPolicy::AutoInstall)?;
+        definition.variants.push(crate::Variant {
+            id: "regular".into(),
+            name: "Regular".into(),
+            description: String::new(),
+            asset_pattern: r"^font\.zip$".into(),
+            default: true,
+            advanced: false,
+            web_only: false,
+            archive_members: Vec::new(),
+        });
+        let engine = FontEngine::new(
+            vec![definition],
+            Arc::new(PageReleases),
+            Arc::new(EmptyArtifact),
+            Arc::new(PreparedArtifact),
+            Arc::new(TrackingInstaller {
+                uninstall_count: Arc::new(AtomicUsize::new(0)),
+            }),
+            Arc::new(FailingState::default()),
+            staging.path().to_path_buf(),
+        );
+        let preview = engine
+            .prepare_install("test-font", None, &["regular".into()])
+            .await?;
+        assert!(preview.via_release_page);
+        assert!(preview.download_bytes.is_none());
+        assert_eq!(preview.asset_names, ["font.zip"]);
+        let status = engine.check_font("test-font").await?;
+        assert!(status.package_issue.is_none());
+        assert_eq!(status.available_version.as_deref(), Some("2.0.0"));
+        assert!(status.candidate_id.is_none());
         Ok(())
     }
 

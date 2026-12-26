@@ -155,6 +155,22 @@ test("filters management status together with search and clears empty results", 
   expect(screen.getByRole("button", { name: /Beta/ })).toBeInTheDocument();
 });
 
+test("explains release-page checks without starting an install", async () => {
+  const font = catalog.fonts[0];
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "prepare_font_install") return { ...preview, viaReleasePage: true, downloadBytes: null };
+    return { fonts: [font], installed: [], statuses: [], activities: [] };
+  });
+  render(App);
+  await openCatalog();
+  await fireEvent.click(screen.getByRole("button", { name: new RegExp(font.name) }));
+  await fireEvent.click(screen.getByRole("button", { name: "安装字体" }));
+  expect(await screen.findByText(/作者发布页.*手动安装/)).toBeInTheDocument();
+  expect(screen.getByText("font.zip")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "确认安装" })).toBeEnabled();
+  expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "install_font")).toBe(false);
+});
+
 test("requires real license consent and resets it when details reopen", async () => {
   const font = { ...catalog.fonts[0], license: { ...catalog.fonts[0].license, requiresAcceptance: true } };
   vi.mocked(invoke).mockImplementation(async (command) => {

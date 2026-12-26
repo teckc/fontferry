@@ -143,6 +143,9 @@
         </div>
       {/if}
       {#if candidate}
+        {#if candidate.viaReleasePage}
+          <p class="muted" role="status">GitHub API 已限流，已从作者发布页核对当前版本。请确认下方附件，本次仅支持手动安装。</p>
+        {/if}
         <div class="license-line">
           <strong>确认安装 {candidate.version}</strong>
           <span>{candidate.assetNames.join("、")}{#if candidate.downloadBytes != null} · {new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 }).format(candidate.downloadBytes / 1048576)} MiB{/if}</span>

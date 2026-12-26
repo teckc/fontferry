@@ -6,12 +6,13 @@
 
 [下载 v0.2.0-alpha.8](https://github.com/teckc/fontferry/releases/tag/v0.2.0-alpha.8) · [常见问题](docs/faq.md) · [产品章程](docs/product.md) · [架构约束](docs/architecture.md) · [贡献指南](CONTRIBUTING.md)
 
-## 候选版 0.2.0-rc.1
+## 候选版 0.2.0-rc.2
 
 适合在一两台电脑上长期使用固定字体的人。按编程、正文、中文、标题、界面和图标筛选。17 个可安装来源提供默认字体包的离线字样，另有 2 个来源只提醒。安装包不含字体文件。
 
 - **第一次使用**：选字体、核对字样和许可，确认具体版本与字体包后安装。已有同名字体不会被直接接管。
 - **日常维护**：设置中可开启每日检查，默认只提醒。在单款字体详情另行开启自动安装；恢复上一版会暂停这款字体的自动安装。
+- **网络**：默认跟随本机网络，支持系统代理与常见 TUN / Fake-IP 配置。GitHub 匿名额度耗尽时，可从作者发布页核对当前版本，需手动确认。
 - **换电脑**：在概览展开「换电脑 · 字体清单」，复制并粘贴到另一台电脑。逐项比对并确认，不复制电脑路径、字体文件、自动更新授权或自定义来源。
 
 [候选构建](https://github.com/teckc/fontferry/actions/workflows/candidate.yml?query=branch%3Afeature%2Fdaily-use)仅供测试，不含正式更新制品。请对照同一提交的 [CI](https://github.com/teckc/fontferry/actions/workflows/ci.yml?query=branch%3Afeature%2Fdaily-use) 和[交付单](docs/milestone.md)。下方公开下载仍是旧版。

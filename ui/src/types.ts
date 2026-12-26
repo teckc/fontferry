@@ -63,6 +63,7 @@ export type InstallStage = "check" | "download" | "verify" | "register";
 export interface InstallCandidate {
   version: string;
   assetNames: string[];
+  viaReleasePage?: boolean;
   downloadBytes?: number | null;
   archiveMembers?: string[];
   identity: string;

@@ -15,6 +15,7 @@ pub struct InstallCandidate {
     pub asset_names: Vec<String>,
     pub identity: String,
     pub download_bytes: Option<u64>,
+    pub via_release_page: bool,
     pub archive_members: Vec<String>,
 }
 
@@ -27,9 +28,13 @@ pub(crate) fn install_candidate(
         .artifact_provider
         .as_ref()
         .ok_or(FontFerryError::ReminderOnly)?;
+    let mut via_release_page = false;
     let (asset_names, assets, download_bytes) = match provider {
         ArtifactProvider::GitHubAsset { .. } => {
             let selected = select_release_assets(font, release, variants)?;
+            via_release_page = selected
+                .iter()
+                .any(|asset| asset.id.is_none() && asset.size == 0);
             let names = selected.iter().map(|asset| asset.name.clone()).collect();
             let bytes = selected
                 .iter()
@@ -69,7 +74,12 @@ pub(crate) fn install_candidate(
         version: release.version.clone(),
         asset_names,
         identity: hex::encode(Sha256::digest(bytes)),
-        download_bytes,
+        download_bytes: if via_release_page {
+            None
+        } else {
+            download_bytes
+        },
+        via_release_page,
         archive_members: font
             .variants
             .iter()

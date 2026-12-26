@@ -116,6 +116,7 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
                 }
                 if managed
                     && status.delivery_policy == DeliveryPolicy::AutoInstall
+                    && status.candidate_id.is_some()
                     && state.engine.update_mode(&font.id).await? == "automatic"
                 {
                     match state.engine.update_installed(&status).await {

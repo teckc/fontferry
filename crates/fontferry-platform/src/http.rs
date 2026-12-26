@@ -1,4 +1,12 @@
-use std::{net::IpAddr, num::NonZeroU16, sync::Arc, time::Duration};
+use std::{
+    net::IpAddr,
+    num::NonZeroU16,
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use fontferry_core::{
@@ -18,6 +26,8 @@ use url::Url;
 
 use crate::SqliteState;
 
+mod release_page;
+
 const GITHUB_API: &str = "https://api.github.com";
 const GITHUB_RELEASE_PAGE_SIZE: usize = 20;
 const MAX_GITHUB_RELEASE_PAGES: usize = 500;
@@ -27,6 +37,7 @@ const FONT_AWESOME_RELEASES: &str = "https://api.fontawesome.com/releases";
 pub struct HttpClient {
     inner: Client,
     downloads: Client,
+    github_reset: Arc<AtomicI64>,
 }
 
 #[derive(Clone, Debug)]
@@ -111,7 +122,11 @@ impl HttpClient {
             .read_timeout(Duration::from_secs(90))
             .build()
             .map_err(network_error)?;
-        Ok(Self { inner, downloads })
+        Ok(Self {
+            inner,
+            downloads,
+            github_reset: Arc::default(),
+        })
     }
 
     pub fn raw(&self) -> &Client {
@@ -123,8 +138,6 @@ impl HttpClient {
     }
 
     pub async fn probe_github(&self) -> (Result<()>, Result<()>) {
-        const RELEASE: &str =
-            "https://api.github.com/repos/atelier-anchor/smiley-sans/releases/latest";
         const ASSET: &str = "https://github.com/atelier-anchor/smiley-sans/releases/download/v2.0.1/smiley-sans-v2.0.1.zip";
         async fn probe(request: reqwest::RequestBuilder) -> Result<()> {
             request
@@ -138,7 +151,7 @@ impl HttpClient {
             Ok(())
         }
         tokio::join!(
-            probe(self.inner.get(RELEASE)),
+            self.probe_releases(),
             probe(
                 self.downloads
                     .get(ASSET)
@@ -158,29 +171,47 @@ fn client_builder(port: Option<NonZeroU16>) -> Result<ClientBuilder> {
         .redirect(redirect_policy())
         .dns_resolver(Arc::new(PublicResolver))
         .connect_timeout(Duration::from_secs(20));
-    let Some(port) = port else {
-        return Ok(builder);
-    };
-    let proxy_url = local_proxy_url(port)?;
+    if let Some(port) = port {
+        let proxy_url = local_proxy_url(port)?;
+        return Ok(builder.proxy(Proxy::custom(move |url| {
+            github_proxy_target(url).then(|| proxy_url.clone())
+        })));
+    }
+    // Use the same platform/environment proxy matcher as reqwest, but never
+    // send arbitrary user-provided hosts through a proxy that resolves remotely.
+    let system = hyper_util::client::proxy::matcher::Matcher::from_system();
     Ok(builder.proxy(Proxy::custom(move |url| {
-        github_proxy_target(url).then(|| proxy_url.clone())
+        if !trusted_route(url) {
+            return None;
+        }
+        let route = system.intercept(&url.as_str().parse().ok()?)?;
+        Some(route.uri().to_string())
     })))
 }
 
-fn github_proxy_target(url: &Url) -> bool {
-    // CONNECT gives the proxy responsibility for DNS. Limit that to GitHub's known hosts.
+fn github_host(host: &str) -> bool {
+    matches!(
+        host,
+        "api.github.com"
+            | "github.com"
+            | "raw.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "objects.githubusercontent.com"
+    )
+}
+
+fn trusted_host(host: &str) -> bool {
+    github_host(host) || matches!(host, "api.fontawesome.com" | "hyperos.mi.com")
+}
+
+fn trusted_route(url: &Url) -> bool {
     url.scheme() == "https"
         && url.port_or_known_default() == Some(443)
-        && matches!(
-            url.host_str(),
-            Some(
-                "api.github.com"
-                    | "github.com"
-                    | "raw.githubusercontent.com"
-                    | "release-assets.githubusercontent.com"
-                    | "objects.githubusercontent.com"
-            )
-        )
+        && url.host_str().is_some_and(trusted_host)
+}
+
+fn github_proxy_target(url: &Url) -> bool {
+    trusted_route(url) && url.host_str().is_some_and(github_host)
 }
 
 fn redirect_policy() -> Policy {
@@ -201,7 +232,7 @@ impl ReleaseSource for HttpClient {
         if let (VersionProvider::GitHubRelease { repository, .. }, Some(tag)) =
             (&font.version_provider, tag)
         {
-            return self.github_release(repository, Some(tag)).await;
+            return self.github_release(font, repository, Some(tag)).await;
         }
         self.releases(font, &font.version_provider).await
     }
@@ -217,9 +248,9 @@ impl ReleaseSource for HttpClient {
                 channel: _,
             } => {
                 if font.version_policy.upstream_latest {
-                    return self.github_release(repository, None).await;
+                    return self.github_release(font, repository, None).await;
                 }
-                let mut releases = self.github_releases(repository).await?;
+                let mut releases = self.github_releases(font, repository).await?;
                 if matches!(
                     font.artifact_provider,
                     Some(ArtifactProvider::GitHubAsset { .. })
@@ -263,8 +294,18 @@ fn retain_font_releases(font: &FontDefinition, releases: &mut Vec<Release>) -> R
     Ok(())
 }
 
+enum GithubMetadata {
+    Available(reqwest::Response),
+    Limited(i64),
+}
+
 impl HttpClient {
-    async fn github_metadata(&self, url: Url) -> Result<reqwest::Response> {
+    async fn github_metadata(&self, url: Url) -> Result<GithubMetadata> {
+        // All fonts in one check share the same anonymous API quota.
+        let reset = self.github_reset.load(Ordering::Relaxed);
+        if reset > OffsetDateTime::now_utc().unix_timestamp() {
+            return Ok(GithubMetadata::Limited(reset));
+        }
         let response = self
             .inner
             .get(url)
@@ -273,22 +314,38 @@ impl HttpClient {
             .send()
             .await
             .map_err(network_error)?;
-        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-            || (response.status() == reqwest::StatusCode::FORBIDDEN
-                && response
-                    .headers()
-                    .get("x-ratelimit-remaining")
-                    .is_some_and(|h| h == "0"))
-        {
-            return Err(FontFerryError::Network(rate_limit_message(
-                response.headers(),
-            )));
+        if release_page::limited(&response) {
+            let now = OffsetDateTime::now_utc().unix_timestamp();
+            let headers = response.headers();
+            let reset = headers
+                .get("x-ratelimit-reset")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|t| (now + 1..=now + 86400).contains(t))
+                .unwrap_or(now + 60);
+            if response.status() != reqwest::StatusCode::FORBIDDEN
+                || headers.contains_key("retry-after")
+            {
+                return Err(FontFerryError::Network(rate_limit_message(reset)));
+            }
+            self.github_reset.store(reset, Ordering::Relaxed);
+            return Ok(GithubMetadata::Limited(reset));
         }
-        Ok(response)
+        Ok(GithubMetadata::Available(response))
     }
 
-    async fn github_release(&self, repository: &str, tag: Option<&str>) -> Result<Vec<Release>> {
-        let response = self.github_metadata(release_url(repository, tag)?).await?;
+    async fn github_release(
+        &self,
+        font: &FontDefinition,
+        repository: &str,
+        tag: Option<&str>,
+    ) -> Result<Vec<Release>> {
+        let response = match self.github_metadata(release_url(repository, tag)?).await? {
+            GithubMetadata::Available(response) => response,
+            GithubMetadata::Limited(reset) => {
+                return self.limited_release(reset, font, repository, tag).await;
+            }
+        };
         if response.status() == reqwest::StatusCode::NOT_FOUND && tag.is_some() {
             return Ok(Vec::new());
         }
@@ -297,7 +354,11 @@ impl HttpClient {
         Ok(published_releases(vec![release]))
     }
 
-    async fn github_releases(&self, repository: &str) -> Result<Vec<Release>> {
+    async fn github_releases(
+        &self,
+        font: &FontDefinition,
+        repository: &str,
+    ) -> Result<Vec<Release>> {
         validate_repository(repository)?;
         let mut releases = Vec::new();
         for page in 1..=MAX_GITHUB_RELEASE_PAGES {
@@ -306,11 +367,13 @@ impl HttpClient {
             );
             let url =
                 Url::parse(&url).map_err(|e| FontFerryError::InvalidCatalog(e.to_string()))?;
-            let response = self
-                .github_metadata(url)
-                .await?
-                .error_for_status()
-                .map_err(network_error)?;
+            let response = match self.github_metadata(url).await? {
+                GithubMetadata::Available(response) => response,
+                GithubMetadata::Limited(reset) => {
+                    return self.limited_release(reset, font, repository, None).await;
+                }
+            };
+            let response = response.error_for_status().map_err(network_error)?;
             let batch: Vec<GitHubRelease> = read_json(response).await?;
             let done = batch.len() < GITHUB_RELEASE_PAGE_SIZE;
             releases.extend(batch);
@@ -435,6 +498,11 @@ pub fn validate_public_https(url: &Url) -> Result<()> {
             "URL credentials are not allowed".into(),
         ));
     }
+    if url.host_str().is_some_and(trusted_host) && !trusted_route(url) {
+        return Err(FontFerryError::DownloadRejected(
+            "trusted service requires HTTPS port 443".into(),
+        ));
+    }
     match url.host() {
         Some(url::Host::Ipv4(ip)) if !public_address(IpAddr::V4(ip)) => {
             return Err(FontFerryError::DownloadRejected(
@@ -490,6 +558,15 @@ fn public_address(address: IpAddr) -> bool {
     }
 }
 
+// TUN clients can map a public hostname to a synthetic benchmarking address.
+// Keep the original TLS hostname and accept only these built-in services;
+// do not grant exceptions to literal addresses or other reserved networks.
+fn allowed_answer(host: &str, ip: IpAddr) -> bool {
+    public_address(ip)
+        || (trusted_host(host)
+            && matches!(ip, IpAddr::V4(v4) if matches!(v4.octets(), [198, 18 | 19, _, _])))
+}
+
 #[derive(Debug)]
 struct PublicResolver;
 
@@ -498,9 +575,7 @@ struct NonPublicDnsAddress;
 
 impl std::fmt::Display for NonPublicDnsAddress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "DNS 返回了非公网地址。若 GitHub 使用 Fake-IP，请在设置中填写本机 HTTP 代理端口",
-        )
+        f.write_str("该来源解析到了非公网地址，已停止连接。请检查来源地址和网络的 DNS 设置。")
     }
 }
 
@@ -513,7 +588,10 @@ impl reqwest::dns::Resolve for PublicResolver {
             if addresses.is_empty() {
                 return Err(std::io::Error::other("DNS returned no addresses").into());
             }
-            if addresses.iter().any(|a| !public_address(a.ip())) {
+            if addresses
+                .iter()
+                .any(|a| !allowed_answer(name.as_str(), a.ip()))
+            {
                 return Err(
                     Box::new(NonPublicDnsAddress) as Box<dyn std::error::Error + Send + Sync>
                 );
@@ -570,16 +648,12 @@ async fn read_json<T: serde::de::DeserializeOwned>(response: reqwest::Response) 
         .map_err(|_| FontFerryError::Network("invalid remote JSON".into()))
 }
 
-fn rate_limit_message(headers: &reqwest::header::HeaderMap) -> String {
-    let wait = headers
-        .get("x-ratelimit-reset")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<i64>().ok())
-        .map(|reset| reset.saturating_sub(OffsetDateTime::now_utc().unix_timestamp()))
-        .filter(|seconds| (1..=86400).contains(seconds))
-        .map(|seconds| format!("约 {} 分钟后", (seconds + 59) / 60))
-        .unwrap_or_else(|| "稍后".into());
-    format!("GitHub 请求次数已达上限，请{wait}重试。无需重新安装。")
+fn rate_limit_message(reset: i64) -> String {
+    let seconds = (reset - OffsetDateTime::now_utc().unix_timestamp()).max(1);
+    format!(
+        "GitHub 请求次数已达上限，请约 {} 分钟后重试。无需重新安装。",
+        (seconds + 59) / 60
+    )
 }
 
 fn release_url(repository: &str, tag: Option<&str>) -> Result<Url> {
@@ -777,6 +851,34 @@ mod tests {
         })
         .await?;
         proxy_result?;
+        Ok(())
+    }
+
+    #[test]
+    fn fake_ip_is_limited_to_known_https_services()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        for address in ["198.18.0.118", "198.19.255.254"] {
+            let ip = address.parse()?;
+            assert!(allowed_answer("api.github.com", ip));
+            assert!(allowed_answer("release-assets.githubusercontent.com", ip));
+            assert!(allowed_answer("api.fontawesome.com", ip));
+            assert!(!allowed_answer("github.com.example.org", ip));
+            assert!(!allowed_answer("example.org", ip));
+            assert!(validate_public_https(&Url::parse(&format!("https://{address}"))?).is_err());
+        }
+        assert!(validate_public_https(&Url::parse("https://github.com:8443")?).is_err());
+        for address in [
+            "10.0.0.1",
+            "127.0.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "::1",
+            "::ffff:127.0.0.1",
+            "fc00::1",
+        ] {
+            assert!(!allowed_answer("api.github.com", address.parse()?));
+        }
+        assert!(allowed_answer("example.org", "1.1.1.1".parse()?));
         Ok(())
     }
 
