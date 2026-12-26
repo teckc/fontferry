@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/daily-use]
   pull_request:
   workflow_dispatch:
   workflow_call:
@@ -74,6 +74,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+      - name: Native install, update, rollback and removal
+        if: runner.os != 'Windows' && github.ref == 'refs/heads/feature/daily-use'
+        run: |
+          cargo build --locked -p fontferry-platform --example native_fonts
+          bash scripts/native-font-smoke.sh target/debug/examples/native_fonts
       - name: Linux fork and operation lock regression
         if: runner.os == 'Linux'
         run: python3 tests/test_operation_lock_fork.py
@@ -102,7 +107,18 @@ jobs:
       - name: cargo-deny
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.0.15
 
+  candidate-audit:
+    if: github.ref == 'refs/heads/feature/daily-use'
+    name: Read-only RustSec audit
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.0.0
+      - run: cargo install cargo-audit --locked && cargo audit
+
   audit:
+    if: github.ref != 'refs/heads/feature/daily-use'
     name: RustSec audit
     runs-on: ubuntu-24.04
     permissions:

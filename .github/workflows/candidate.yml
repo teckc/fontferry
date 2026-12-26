@@ -1,0 +1,109 @@
+name: Candidate
+on:
+  push:
+    branches: [feature/daily-use]
+    paths-ignore: ['docs/**', '**/*.md']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Bundle (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-2025
+            bundles: nsis
+            target: x86_64-pc-windows-msvc
+          - platform: macos-universal
+            os: macos-15
+            bundles: dmg,app
+            target: universal-apple-darwin
+          - platform: linux-x64
+            os: ubuntu-24.04
+            bundles: appimage,deb,rpm
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.0.0
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+      - name: Enable pnpm
+        shell: bash
+        run: corepack enable && corepack prepare pnpm@11.9.0 --activate
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal
+          rustup default 1.97.1
+          if [ "${{ matrix.target }}" = "universal-apple-darwin" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+      - name: Install Linux bundle dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: bash scripts/install-ubuntu-build-deps.sh rpm
+      - name: Build candidate without release credentials
+        shell: bash
+        run: |
+          node -e 'const fs=require("node:fs"); const p="apps/fontferry/src-tauri/tauri.conf.json"; const c=JSON.parse(fs.readFileSync(p)); c.bundle.createUpdaterArtifacts=false; if(process.platform==="darwin") c.bundle.macOS.signingIdentity="-"; fs.writeFileSync(p, JSON.stringify(c));'
+          node node_modules/@tauri-apps/cli/tauri.js build --config apps/fontferry/src-tauri/tauri.conf.json --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" -- --locked
+      - name: Check universal app from disk image
+        if: runner.os == 'macOS'
+        run: |
+          image="$RUNNER_TEMP/image"
+          hdiutil attach target/universal-apple-darwin/release/bundle/dmg/*.dmg -mountpoint "$image" -nobrowse
+          trap 'hdiutil detach "$image"' EXIT
+          app="$RUNNER_TEMP/FontFerry.app"
+          ditto "$image/FontFerry.app" "$app"
+          codesign --verify --deep --strict "$app"
+          lipo "$app/Contents/MacOS/fontferry" -verify_arch arm64 x86_64
+          "$app/Contents/MacOS/fontferry" doctor
+      - name: Verify Linux packages and run extracted Debian binary
+        if: runner.os == 'Linux'
+        run: |
+          bundles=target/x86_64-unknown-linux-gnu/release/bundle
+          rpm -qp "$bundles"/rpm/*.rpm
+          test -s "$bundles"/appimage/*.AppImage
+          dpkg-deb -x "$bundles"/deb/*.deb "$RUNNER_TEMP/deb"
+          "$RUNNER_TEMP/deb/usr/bin/fontferry" doctor
+      - name: Upload bundles
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.platform }}
+          retention-days: 14
+          path: target/${{ matrix.target }}/release/bundle/**/*.*
+          if-no-files-found: error
+
+  windows-smoke:
+    name: Windows installer smoke test
+    needs: build
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.0.0
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: windows-x64
+          path: windows-bundle
+      - name: Test the candidate installer on Windows
+        shell: pwsh
+        run: ./scripts/windows-installer-smoke.ps1 -BundlePath windows-bundle -Version ((Get-Content package.json -Raw | ConvertFrom-Json).version)
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.1
+        with:
+          node-version: "24"
+      - name: Test real font installation and retry as a standard Windows user
+        shell: pwsh
+        run: ./scripts/windows-product-acceptance.ps1 -BundlePath windows-bundle -Version ((Get-Content package.json -Raw | ConvertFrom-Json).version)
+
+      - name: Upgrade the previous release with a managed Windows font
+        shell: pwsh
+        run: ./scripts/windows-product-acceptance.ps1 -BundlePath windows-bundle -Version ((Get-Content package.json -Raw | ConvertFrom-Json).version) -VerifyUpgrade

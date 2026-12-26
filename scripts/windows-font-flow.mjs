@@ -196,7 +196,7 @@ async function verifyUpgrade(location) {
   assert.equal(await evaluate("document.querySelector('[role=dialog] .detail-grid strong').textContent"), fontVersion);
   await verifyRegistered();
   assert.deepEqual(await Promise.all(files.map((file) => readFile(join(directory, file)))), originalBytes);
-  console.log("PASS R01 owned font: alpha.7 -> " + expectedVersion + " preserved GDI selection, ownership, version, and font bytes");
+  console.log("PASS R01 owned font: alpha.8 -> " + expectedVersion + " preserved GDI selection, ownership, version, and font bytes");
 }
 
 async function openCatalog() {
