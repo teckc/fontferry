@@ -182,6 +182,29 @@
     }
   }
 
+  // The daily task runs in a different process. A remote version check is
+  // not evidence that this window still has the current ownership record.
+  async function syncLibrary(background = false) {
+    const before = data;
+    const fresh = await invoke<Dashboard>("dashboard");
+    if (background && (operation || loading || before !== data)) return;
+    const current = selected && installed(selected.id);
+    data = fresh;
+    if (selected && current?.version !== installed(selected.id)?.version) {
+      openFont(selected);
+      message = "本机字体版本已变更，请重新核对。";
+    }
+  }
+
+  async function onFocus() {
+    if (blocked || loading || operation || !data.installed.length) return;
+    try {
+      await syncLibrary(true);
+    } catch (cause) {
+      if (!operation) error = String(cause);
+    }
+  }
+
   function installed(fontId: string): InstalledFont | undefined {
     return data.installed.find((item) => item.fontId === fontId);
   }
@@ -226,6 +249,11 @@
     installFailureKind = "";
     try {
       const result = await invoke<UpdateStatus>("check_font", { fontId });
+      if (installed(fontId)) await syncLibrary();
+      if (installed(fontId) && installed(fontId)?.version !== result.currentVersion) {
+        message = "检查期间本机版本已变更，请重新检查。";
+        return;
+      }
       data.statuses = [...data.statuses.filter((item) => item.fontId !== fontId), result];
       failedChecks = failedChecks.filter((id) => id !== fontId);
       const pageTracked = data.fonts.find((font) => font.id === fontId)?.versionProvider.type === "httpFingerprint";
@@ -258,17 +286,19 @@
       const result = await invoke<{ statuses: UpdateStatus[]; failures: string[] }>(
         "check_updates",
       );
-      const refreshedIds = new Set(result.statuses.map((item) => item.fontId));
+      if (data.installed.length) await syncLibrary();
+      const live = result.statuses.filter(item => !installed(item.fontId) || installed(item.fontId)?.version === item.currentVersion);
+      const refreshedIds = new Set(live.map((item) => item.fontId));
       const failedIds = new Set(result.failures);
       failedChecks = [...failedIds];
       data.statuses = [
         ...data.statuses.filter((item) => !refreshedIds.has(item.fontId))
           .map((item) => failedIds.has(item.fontId) ? { ...item, fromCache: true } : item),
-        ...result.statuses,
+        ...live,
       ];
       message = result.failures.length
         ? `检查完成，${result.failures.length} 个来源检查失败：${data.fonts.filter((font) => failedIds.has(font.id)).map((font) => font.name).join("、")}`
-        : "字体更新检查完成";
+        : live.length !== result.statuses.length ? "检查期间本机版本已变更，请重新检查。" : "字体更新检查完成";
     } catch (cause) {
       error = String(cause);
       message = "";
@@ -585,6 +615,8 @@
     .flatMap(id => data.fonts.filter(font => font.id === id && !data.userSourceIds?.includes(id))).slice(0, 4);
   $: topics = [...new Set(data.fonts.flatMap(font => font.tags ?? []))];
 </script>
+
+<svelte:window onfocus={onFocus} />
 
 <svelte:head>
   <title>FontFerry</title>

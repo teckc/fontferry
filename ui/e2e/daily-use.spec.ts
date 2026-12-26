@@ -18,6 +18,10 @@ async function start(page: Page, managed = false) {
           }] : [],
           userSourceIds: managed ? ["inter"] : [],
         };
+        if (command === "check_updates" && managed) {
+          version = "6.3";
+          return { statuses: [{ fontId, currentVersion: version, availableVersion: version, updateAvailable: false }], failures: [] };
+        }
         if (command === "set_automatic" && args.fontId === fontId) {
           if (failSave) { failSave = false; throw new Error("写入失败"); }
           mode = args.enabled ? "automatic" : "manual";
@@ -113,4 +117,14 @@ test("a locked ledger leaves an actionable window, not an empty library", async 
   await expect(page.getByRole("button", { name: "浏览字体" })).toHaveCount(0);
   await page.getByRole("button", { name: "重新读取" }).click();
   await expect(page.getByRole("button", { name: "浏览字体" })).toBeVisible();
+});
+
+test("a separate scheduled update refreshes both the row and openable details", async ({ page }) => {
+  await start(page, true);
+  const row = page.getByRole("button", { name: /Fira Code/ });
+  await expect(row).toContainText("6.2");
+  await page.getByRole("button", { name: "检查字体更新" }).click();
+  await expect(row).toContainText("6.3 · 未发现更新");
+  await row.click();
+  await expect(page.getByRole("dialog").getByText("6.3", { exact: true })).toHaveCount(2);
 });
