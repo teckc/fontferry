@@ -17,6 +17,9 @@ pub(super) enum CliCommand {
     Update(UpdateArgs),
     Doctor,
     Schedule(ScheduleArgs),
+    #[cfg(windows)]
+    #[command(hide = true)]
+    DetachSchedule,
 }
 
 #[derive(Debug, Args)]
@@ -35,13 +38,27 @@ pub(super) struct UpdateArgs {
 
 #[derive(Debug, Args)]
 pub(super) struct ScheduleArgs {
-    #[arg(long, conflicts_with = "disable")]
+    #[arg(long, conflicts_with = "disable", required_unless_present = "disable")]
     enable: bool,
     #[arg(long, conflicts_with = "enable")]
     disable: bool,
 }
 
 pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
+    #[cfg(windows)]
+    if matches!(command, CliCommand::DetachSchedule) {
+        // Uninstall must work even with a missing ledger. Never run recovery,
+        // rescan fonts, or initialize a new database in the uninstaller.
+        let paths = AppPaths::discover()?;
+        let _guard = fontferry_core::acquire_operation_lock(&paths.data.join("operations.lock"))?;
+        fontferry_platform::remove_daily_schedule()?;
+        if paths.database().is_file() && !paths.data.join("font-operation.json").try_exists()? {
+            let state = SqliteState::open(&paths.database())?;
+            state.set_setting("schedule-enabled", &false)?;
+            state.set_setting("schedule-pending", &Option::<bool>::None)?;
+        }
+        return Ok(());
+    }
     let state = create_state()?;
     state.engine.recover().await?;
     match command {
@@ -81,7 +98,7 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
                 .collect();
             let mut failures = 0_u32;
             let mut reminders = Vec::new();
-            for font in state.engine.fonts() {
+            for font in state.engine.fonts().await {
                 let managed = installed_by_id.contains_key(&font.id);
                 let observed = state
                     .state
@@ -177,17 +194,18 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
                 anyhow::bail!("{failures} update operation(s) failed");
             }
         }
+        #[cfg(windows)]
+        CliCommand::DetachSchedule => anyhow::bail!("detach-schedule must precede startup"),
         CliCommand::Doctor => {
             println!("data: {}", state.paths.data.display());
             println!("database: {}", state.paths.database().display());
-            println!("catalog fonts: {}", state.engine.fonts().len());
+            println!("catalog fonts: {}", state.engine.fonts().await.len());
             println!("platform: {}", std::env::consts::OS);
         }
         CliCommand::Schedule(arguments) => {
-            let _enable_requested = arguments.enable;
             let executable = std::env::current_exe().context("locate executable")?;
             let result = tokio::task::spawn_blocking(move || {
-                update_daily_schedule(&state.engine, &state.state, &executable, !arguments.disable)
+                update_daily_schedule(&state.engine, &state.state, &executable, arguments.enable)
             })
             .await??;
             println!("{result:?}");

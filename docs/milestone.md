@@ -1,6 +1,6 @@
 # FontFerry 版本交付单
 
-## 0.2.0-rc.3 日常维护候选版
+## 0.2.0-rc.4 日常维护候选版
 
 **未发布。** 公开测试版仍为 alpha.8。候选包来自 [Candidate](https://github.com/teckc/fontferry/actions/workflows/candidate.yml?query=branch%3Afeature%2Fdaily-use)，与同一提交的 [CI](https://github.com/teckc/fontferry/actions/workflows/ci.yml?query=branch%3Afeature%2Fdaily-use) 配套检查。每次构建以提交号区分。
 
@@ -10,14 +10,19 @@
 - 默认跟随本机网络，兼容内置服务的 TUN 合成地址。GitHub 匿名额度耗尽时，已授权的字体可通过发布页的 SHA-256 自动更新。缺少摘要时保留旧版，记录原因并推迟到下次检查。
 - 后台只检查已管理或有记录的字体。16 个正式版 GitHub 源按作者的 Latest 选择，朱雀仿宋按预发布规则选择。确认时复查标签和制品，不靠未验证的缓存继续。
 
+- 更新、移除及回滚前核对受管路径与文件内容，不接管被替换的文件。程序更新只安装检查时展示的同一版本与签名包。
+- 自定义来源支持粘贴 GitHub 仓库地址，保存时核对发布附件，立即打开详情。来源替换需确认，不沿用旧许可或版本记录。启动失败时仍可查看和复制脱敏诊断。
+
 | 范围 | 验收入口 |
 |---|---|
 | 桌面 UI | [真实目录、失败重试、授权与换机](../ui/e2e/daily-use.spec.ts)，以及现有安装与更新反馈用例 |
 | Windows | [安装与计划任务](../scripts/windows-installer-smoke.ps1)、[标准用户安装、代理重试、冲突和上版升级](../scripts/windows-font-flow.mjs) |
 | macOS、Linux | [Fira Code 6.1 → 6.2 → 恢复 → 移除](../crates/fontferry-platform/examples/native_fonts.rs)，另一个进程检查系统可见性 |
+| 程序更新 | [用锁定的更新器复验历史签名包](../apps/fontferry/src-tauri/examples/updater_smoke.rs)；Linux 另验隔离 AppImage 替换及损坏包拒绝 |
+| Linux 发行包 | [Ubuntu、Fedora 安装、升级、移除与账本保留](../scripts/linux-package-smoke.sh) |
 | 包与系统调度 | [候选构建](../.github/workflows/candidate.yml)：DMG、NSIS、Debian 包、RPM 元数据、AppImage、各平台任务启停 |
 
-**边界**：候选流程没有独立发布目录、正式平台证书、公证或 updater 签名。Windows 安装路径迁移不等于所有旧进程都已停用。卸载或移动应用前需要先关闭每日检查。宿主机自动化不能替代真实桌面应用选字、不同发行版安装、冷启动及跨版本自更新演练。发布决定另行作出。
+**边界**：候选流程没有独立发布目录、正式平台证书、公证或 updater 签名。Windows 安装路径迁移不等于所有旧进程都已停用。Windows 普通卸载尝试移除本程序任务；macOS、Linux 移动或卸载应用前需先关闭每日检查。宿主机自动化不能替代真实桌面应用选字、不同发行版安装、冷启动及跨版本自更新演练。发布决定另行作出。
 
 ## v0.2.0-alpha.8 字体包选择
 

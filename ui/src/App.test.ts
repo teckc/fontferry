@@ -257,6 +257,30 @@ test("failed removal keeps details and shows the failure in the drawer", async (
   vi.mocked(window.confirm).mockRestore();
 });
 
+test("installs only the displayed app version and clears stale offers on failure", async () => {
+  let fail = false;
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "check_app_update") {
+      if (fail) throw new Error("offline");
+      return { available: true, version: "0.2.0" };
+    }
+    if (command === "install_app_update") return true;
+    return { fonts: [], installed: [], statuses: [], activities: [] };
+  });
+  render(App);
+  await fireEvent.click(screen.getByRole("button", { name: "⚙设置" }));
+  const check = screen.getByRole("button", { name: "检查程序更新" });
+  await fireEvent.click(check);
+  await fireEvent.click(await screen.findByRole("button", { name: "安装更新 0.2.0" }));
+  expect(invoke).toHaveBeenCalledWith("install_app_update", { channel: "stable", version: "0.2.0" });
+  await fireEvent.click(check);
+  expect(await screen.findByRole("button", { name: "安装更新 0.2.0" })).toBeEnabled();
+  fail = true;
+  await fireEvent.click(check);
+  expect(await screen.findByRole("alert")).toHaveTextContent("offline");
+  expect(screen.queryByRole("button", { name: /安装更新/ })).not.toBeInTheDocument();
+});
+
 test("restores saved beta channel after UI remount", async () => {
   vi.mocked(invoke).mockResolvedValue({ fonts: [], installed: [], statuses: [], activities: [], updateChannel: "beta" });
   const first = render(App);
@@ -306,4 +330,36 @@ test("failed channel save restores previous choice", async () => {
   await fireEvent.change(select, { target: { value: "beta" } });
   await waitFor(() => expect(select).toHaveValue("stable"));
   expect(await screen.findByRole("alert")).toHaveTextContent("channel save failed");
+});
+
+test("validates a pasted repository, isolates the previous URL and opens the new source immediately", async () => {
+  let saved: any;
+  vi.mocked(invoke).mockImplementation(async (command, args: any) => {
+    if (command === "save_source") { saved = args.definition; return; }
+    return { fonts: saved ? [saved] : [], userSourceIds: saved ? [saved.id] : [], installed: [], statuses: [], activities: [] };
+  });
+  render(App);
+  await fireEvent.click(screen.getByRole("button", { name: "+添加字体" }));
+  await fireEvent.input(screen.getByLabelText("唯一名称"), { target: { value: "new-font" } });
+  await fireEvent.input(screen.getByLabelText("字体名称"), { target: { value: "My Example" } });
+  const kind = screen.getByLabelText("检查方式");
+  await fireEvent.change(kind, { target: { value: "metadata" } });
+  await fireEvent.input(screen.getByLabelText("公开 HTTPS 地址"), { target: { value: "https://example.org/wrong" } });
+  await fireEvent.change(kind, { target: { value: "github" } });
+  await fireEvent.input(screen.getByLabelText("GitHub 仓库"), { target: { value: "https://github.com/owner/name/releases/" } });
+  await fireEvent.click(screen.getByRole("button", { name: "保存来源" }));
+  expect(await screen.findByRole("dialog")).toHaveTextContent("My Example");
+  expect(saved.homepage).toBe("https://github.com/owner/name");
+  expect(saved.versionProvider.repository).toBe("owner/name");
+  expect(saved.versionPolicy.upstreamLatest).toBe(true);
+  expect(saved.license.url).toBe(saved.homepage);
+});
+
+test("startup diagnostics do not echo local paths or private source details", async () => {
+  vi.mocked(invoke).mockRejectedValue(new Error("cannot open font ledger /home/private-name/data https://example.org/private?token=secret"));
+  render(App);
+  await fireEvent.click(await screen.findByText("查看脱敏诊断"));
+  const report = screen.getByText(/类别：账本不可用/);
+  expect(report).toHaveTextContent("每日检查设置：未知");
+  expect(report).not.toHaveTextContent(/private-name|secret|example.org/);
 });

@@ -14,7 +14,13 @@ test('Windows installer retains alpha.5 identity and previous-location registry 
   assert.equal(config.bundle.windows.nsis.startMenuFolder, undefined);
   assert.equal(config.bundle.windows.nsis.template, undefined);
 });
-test('Windows installer retains standard opt-in data deletion without custom cleanup hooks', () => {
-  assert.equal(config.bundle.windows.nsis.installerHooks, undefined);
+test('Windows uninstall hook detaches only the task, never fonts or the ledger', () => {
+  const hook = config.bundle.windows.nsis.installerHooks;
+  assert.equal(hook, 'schedule-cleanup.nsh');
+  const script = readFileSync(new URL('../apps/fontferry/src-tauri/' + hook, import.meta.url), 'utf8');
+  assert.match(script, /NSIS_HOOK_PREUNINSTALL/);
+  assert.match(script, /\$UpdateMode <> 1/);
+  assert.match(script, /ExecWait .*detach-schedule/);
+  assert.doesNotMatch(script, /\b(?:Delete|RMDir|DeleteRegKey|DeleteRegValue)\b/i);
   assert.equal(config.bundle.windows.nsis.installMode, 'currentUser');
 });

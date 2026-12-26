@@ -84,7 +84,16 @@ try {
         }
     }
 }
+Invoke-SmokeProcess $program 'schedule --enable'
+Invoke-SmokeProcess $installer '/S /UPDATE'
+Assert-Candidate $default
+$preserved = Get-ScheduledTask -TaskPath '\FontFerry\' -TaskName UserDailyUpdate -ErrorAction Stop
+if ($preserved.Actions[0].Execute.Trim('"') -ne $program) { throw 'Updater lost the scheduled executable' }
 Uninstall-Candidate $default
+if (Get-ScheduledTask -TaskPath '\FontFerry\' -TaskName UserDailyUpdate -ErrorAction SilentlyContinue) {
+    throw 'Daily task remains after ordinary uninstall'
+}
+Write-Host 'PASS: updater preserved task, ordinary uninstall removed it'
 if (!(Test-Path -LiteralPath $db)) { throw 'Application uninstall removed management data' }
 Write-Host 'PASS: fresh install, desktop and CLI startup, uninstall with retained ledger'
 

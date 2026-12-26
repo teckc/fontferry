@@ -53,14 +53,16 @@ pub fn load_embedded_or_cached(
     cached_signature: &Path,
     verifier: Option<&CatalogVerifier>,
 ) -> Result<Catalog> {
+    let builtin = parse_catalog(embedded)?;
     if let Some(verifier) = verifier
         && let (Ok(body), Ok(signature)) =
             (fs::read(cached_body), fs::read_to_string(cached_signature))
         && let Ok(catalog) = verifier.verify(&body, &signature)
+        && catalog.generated_at > builtin.generated_at
     {
         return Ok(catalog);
     }
-    parse_catalog(embedded)
+    Ok(builtin)
 }
 
 pub async fn refresh_signed_catalog(
@@ -109,6 +111,38 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     use super::*;
+
+    #[test]
+    fn older_signed_cache_cannot_hide_an_upgraded_catalog()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let body = dir.path().join("catalog.json");
+        let sig = dir.path().join("catalog.json.sig");
+        let key = SigningKey::from_bytes(&[7_u8; 32]);
+        let verifier = CatalogVerifier {
+            public_key: key.verifying_key(),
+        };
+        let builtin = include_bytes!("../../../catalog/builtin/catalog.json");
+        let mut cached = parse_catalog(builtin)?;
+        let revision = cached.revision.clone();
+        cached.revision = "other".into();
+        for (offset, expected) in [
+            (-1, revision.as_str()),
+            (0, revision.as_str()),
+            (1, "other"),
+        ] {
+            cached.generated_at =
+                parse_catalog(builtin)?.generated_at + time::Duration::days(offset);
+            let bytes = serde_json::to_vec(&cached)?;
+            fs::write(&body, &bytes)?;
+            fs::write(&sig, STANDARD.encode(key.sign(&bytes).to_bytes()))?;
+            assert_eq!(
+                load_embedded_or_cached(builtin, &body, &sig, Some(&verifier))?.revision,
+                expected
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn rejects_tampered_catalog() -> std::result::Result<(), Box<dyn std::error::Error>> {

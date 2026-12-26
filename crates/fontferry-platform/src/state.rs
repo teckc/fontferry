@@ -184,7 +184,32 @@ impl SqliteState {
         definition.validate()?;
         let json = serde_json::to_string(definition)
             .map_err(|error| FontFerryError::State(error.to_string()))?;
-        self.lock()?
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction()
+            .map_err(|e| FontFerryError::State(e.to_string()))?;
+        // A reused ID is not proof that the new source has the same license or versions.
+        let error = |e: rusqlite::Error| FontFerryError::State(e.to_string());
+        let changed: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM user_sources WHERE font_id=?1 AND definition_json<>?2)",
+            params![definition.id, json], |row| row.get(0),
+        ).map_err(error)?;
+        if changed {
+            for query in [
+                "DELETE FROM observed_fonts WHERE font_id=?1",
+                "DELETE FROM license_acceptance WHERE font_id=?1",
+            ] {
+                transaction
+                    .execute(query, [&definition.id])
+                    .map_err(error)?;
+            }
+            transaction.execute(
+                "DELETE FROM settings WHERE key IN (
+                    'update-status:'||?1,'update-policy:'||?1,'last-notified:'||?1,'release-cache:'||?1
+                )", [&definition.id],
+            ).map_err(error)?;
+        }
+        transaction
             .execute(
                 "INSERT INTO user_sources(font_id, definition_json, updated_at)
                  VALUES (?1, ?2, ?3)
@@ -198,7 +223,9 @@ impl SqliteState {
                 ],
             )
             .map_err(|error| FontFerryError::State(error.to_string()))?;
-        Ok(())
+        transaction
+            .commit()
+            .map_err(|e| FontFerryError::State(e.to_string()))
     }
 
     pub fn list_user_sources(&self) -> Result<Vec<fontferry_core::FontDefinition>> {
@@ -480,6 +507,40 @@ impl StateRepository for SqliteState {
 mod recovery_open_tests {
     use super::*;
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn replacing_a_source_clears_only_its_permissions_and_cached_versions() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let state = SqliteState::open(&root.path().join("state.sqlite"))?;
+        let mut definition =
+            crate::parse_catalog(include_bytes!("../../../catalog/builtin/catalog.json"))?
+                .fonts
+                .remove(0);
+        definition.id = "my-source".into();
+        state.save_user_source(&definition)?;
+        state.accept_license(&definition.id, "1").await?;
+        state.set_observed_manual_version(&definition.id, Some("1.2".into()))?;
+        state.set_setting("update-status:my-source", &"old")?;
+        state.set_setting("update-status:other", &"keep")?;
+        state.save_user_source(&definition)?;
+        assert!(state.is_license_accepted(&definition.id, "1").await?);
+        definition.homepage = url::Url::parse("https://example.org/changed")?;
+        state.save_user_source(&definition)?;
+        assert!(!state.is_license_accepted(&definition.id, "1").await?);
+        assert!(state.get_observed(&definition.id).await?.is_none());
+        assert!(
+            state
+                .get_setting::<String>("update-status:my-source")?
+                .is_none()
+        );
+        assert_eq!(
+            state
+                .get_setting::<String>("update-status:other")?
+                .as_deref(),
+            Some("keep")
+        );
+        Ok(())
+    }
 
     #[test]
     fn retained_snapshot_without_database_is_not_a_first_run() -> TestResult {

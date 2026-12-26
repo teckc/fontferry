@@ -102,7 +102,29 @@ mod platform {
 
     const TASK_NAME: &str = r"FontFerry\UserDailyUpdate";
 
+    // Never take over a same-named task belonging to a different installation.
+    // The path is data, not interpolated PowerShell source.
+    fn check_task(executable: &Path, remove: bool) -> Result<()> {
+        run(Command::new("powershell.exe")
+            .env("FONTFERRY_EXECUTABLE", executable)
+            .env("FONTFERRY_REMOVE", if remove { "1" } else { "0" })
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+$ErrorActionPreference = 'Stop'
+$task = Get-ScheduledTask | Where-Object { $_.TaskName -eq 'UserDailyUpdate' -and $_.TaskPath -eq '\FontFerry\' }
+if (!$task) { exit 0 }
+if ($task.Actions.Count -ne 1 -or $task.Actions[0].Execute.Trim('"') -ne $env:FONTFERRY_EXECUTABLE -or
+    $task.Actions[0].Arguments -ne 'update --eligible --headless') {
+    throw 'FontFerry: a different program owns the daily task.'
+}
+if ($env:FONTFERRY_REMOVE -eq '1') {
+    if ($task.State -eq 'Running') { throw 'FontFerry: the daily check is still running.' }
+    $task | Unregister-ScheduledTask -Confirm:$false
+}
+"#]))
+    }
+
     pub fn install(executable: &Path) -> Result<ScheduleResult> {
+        check_task(executable, false)?;
         let task = format!("\"{}\" update --eligible --headless", executable.display());
         run(Command::new("schtasks").args([
             "/Create", "/F", "/SC", "DAILY", "/ST", "09:00", "/TN", TASK_NAME, "/TR", &task,
@@ -115,8 +137,8 @@ mod platform {
     }
 
     pub fn remove() -> Result<ScheduleResult> {
-        // Enumerating all tasks distinguishes absence from a failed task query without localized error parsing.
-        run(Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", r"$ErrorActionPreference = 'Stop'; Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskName -eq 'UserDailyUpdate' -and $_.TaskPath -eq '\FontFerry\' } | Unregister-ScheduledTask -Confirm:$false -ErrorAction Stop"]))?;
+        let executable = std::env::current_exe().map_err(super::command_error)?;
+        check_task(&executable, true)?;
         Ok(ScheduleResult {
             kind: SchedulerKind::WindowsTaskScheduler,
             enabled: false,

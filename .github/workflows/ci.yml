@@ -75,10 +75,21 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
       - name: Native install, update, rollback and removal
-        if: runner.os != 'Windows' && github.ref == 'refs/heads/feature/daily-use'
+        if: runner.os != 'Windows'
         run: |
           cargo build --locked -p fontferry-platform --example native_fonts
           bash scripts/native-font-smoke.sh target/debug/examples/native_fonts
+      - name: Rehearse updater verification against the signed alpha.8 release
+        shell: bash
+        run: |
+          args=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            old="$RUNNER_TEMP/alpha7.AppImage"
+            curl -fsSL --retry 3 'https://github.com/teckc/fontferry/releases/download/v0.2.0-alpha.7/FontFerry_0.2.0-alpha.7_amd64.AppImage' -o "$old"
+            echo "cbf7e4d15a2abe95a5f0549a8e7142e7205c6e7d87bf822ea3d6e86776b1c839  $old" | sha256sum -c -
+            args+=("$old")
+          fi
+          cargo run --locked -p fontferry --example updater_smoke -- "${args[@]}"
       - name: Linux fork and operation lock regression
         if: runner.os == 'Linux'
         run: python3 tests/test_operation_lock_fork.py

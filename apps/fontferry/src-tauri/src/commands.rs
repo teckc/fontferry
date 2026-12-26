@@ -54,7 +54,7 @@ pub(super) async fn dashboard(app: tauri::AppHandle) -> std::result::Result<Dash
             .collect(),
         tracked_ids: tracked_ids(&state, &installed).await?,
         update_modes,
-        fonts: state.engine.fonts(),
+        fonts: state.engine.fonts().await,
         installed,
         statuses,
         activities,
@@ -91,7 +91,7 @@ async fn tracked_ids(
     managed: &[InstalledFont],
 ) -> std::result::Result<Vec<String>, String> {
     let mut font_ids = Vec::new();
-    for font in state.engine.fonts() {
+    for font in state.engine.fonts().await {
         if managed.iter().any(|item| item.font_id == font.id)
             || state
                 .state
@@ -160,7 +160,7 @@ async fn cached_statuses(
     installed: &[InstalledFont],
 ) -> Result<Vec<UpdateStatus>> {
     let mut statuses = Vec::new();
-    for font in state.engine.fonts() {
+    for font in state.engine.fonts().await {
         let Some(mut status) = state
             .state
             .get_setting::<UpdateStatus>(&status_cache_key(&font.id))?
@@ -254,8 +254,65 @@ pub(super) async fn rollback_font(
 #[tauri::command]
 pub(super) async fn save_source(
     definition: FontDefinition,
+    replace: bool,
     state: State<'_, AppState>,
 ) -> std::result::Result<(), String> {
+    use fontferry_core::{ArtifactProvider, ReleaseSource, VersionProvider};
+    definition.validate().map_err(|e| e.to_string())?;
+    fontferry_platform::validate_public_https(&definition.homepage).map_err(|e| e.to_string())?;
+    if definition.license.url != definition.homepage || definition.name.trim().is_empty() {
+        return Err("请核对名称与许可页面".into());
+    }
+    match (&definition.version_provider, &definition.artifact_provider) {
+        (
+            VersionProvider::GitHubRelease { repository, .. },
+            Some(ArtifactProvider::GitHubAsset { repository: assets }),
+        ) if repository == assets
+            && definition.homepage.as_str() == format!("https://github.com/{repository}") =>
+        {
+            // Preview the actual stable release before writing the local source.
+            let releases = state
+                .http
+                .releases(&definition, &definition.version_provider)
+                .await
+                .map_err(|e| e.to_string())?;
+            let release = fontferry_core::select_latest(
+                &releases,
+                fontferry_core::ReleaseChannel::Stable,
+                &definition.version_policy,
+            )
+            .ok_or_else(|| "仓库没有可用的稳定发布版本".to_owned())?;
+            let variants = definition
+                .variants
+                .iter()
+                .filter(|v| v.default)
+                .map(|v| v.id.clone())
+                .collect::<Vec<_>>();
+            fontferry_core::select_release_assets(&definition, release, &variants).map_err(
+                |error| {
+                    let names = release
+                        .assets
+                        .iter()
+                        .take(5)
+                        .map(|a| a.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("、");
+                    format!(
+                        "{error}。请调整下载文件匹配规则。{} 的附件示例：{names}",
+                        release.version
+                    )
+                },
+            )?;
+        }
+        (VersionProvider::HttpFingerprint { url }, None) if url == &definition.homepage => {
+            state
+                .http
+                .releases(&definition, &definition.version_provider)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        _ => return Err("来源地址与下载仓库不一致".into()),
+    }
     let _guard = state
         .engine
         .acquire_operation_lock()
@@ -276,7 +333,15 @@ pub(super) async fn save_source(
         .into_iter()
         .map(|f| f.id)
         .collect();
-    if state.engine.fonts().iter().any(|f| f.id == definition.id)
+    if user_ids.contains(&definition.id) != replace {
+        return Err("本机来源已变更，请刷新后重新确认".into());
+    }
+    if state
+        .engine
+        .fonts()
+        .await
+        .iter()
+        .any(|f| f.id == definition.id)
         && !user_ids.contains(&definition.id)
     {
         return Err("自定义字体 ID 与内置目录冲突，请使用不同 ID".into());
@@ -284,7 +349,9 @@ pub(super) async fn save_source(
     state
         .state
         .save_user_source(&definition)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    state.engine.source_saved(definition).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -348,6 +415,7 @@ pub(super) async fn set_update_channel(
     state: State<'_, AppState>,
 ) -> std::result::Result<(), String> {
     update_endpoint(&channel)?;
+    state.pending_update.lock().await.take();
     state
         .state
         .set_setting("update-channel", &channel)
@@ -383,31 +451,41 @@ pub(super) async fn check_app_update(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> std::result::Result<AppUpdate, String> {
+    let mut pending = state.pending_update.lock().await;
+    *pending = None;
     let endpoint = update_endpoint(&channel)?;
-    state
-        .state
-        .set_setting("update-channel", &channel)
-        .map_err(|error| error.to_string())?;
     let updater = app_updater(&app, endpoint, state.github_proxy_url.clone())?;
-    let update = updater.check().await.map_err(app_update_error)?;
-    Ok(match update {
-        Some(update) => AppUpdate {
-            available: true,
-            version: Some(update.version),
-            notes: update.body,
-        },
-        None => AppUpdate {
+    let Some(update) = updater.check().await.map_err(app_update_error)? else {
+        return Ok(AppUpdate {
             available: false,
             version: None,
             notes: None,
-        },
-    })
+        });
+    };
+    if channel == "stable"
+        && update
+            .version
+            .split('+')
+            .next()
+            .is_some_and(|version| version.contains('-'))
+    {
+        return Err("稳定通道返回了预发布版本，已停止更新".into());
+    }
+    let offer = AppUpdate {
+        available: true,
+        version: Some(update.version.clone()),
+        notes: update.body.clone(),
+    };
+    // Keep the exact download URL and signature shown by this check. Never
+    // replace the user's selection with a fresh /latest at install time.
+    *pending = Some((channel, update));
+    Ok(offer)
 }
 
 #[tauri::command]
 pub(super) async fn install_app_update(
     channel: String,
-    app: tauri::AppHandle,
+    version: String,
     state: State<'_, AppState>,
 ) -> std::result::Result<bool, String> {
     #[cfg(target_os = "linux")]
@@ -415,15 +493,22 @@ pub(super) async fn install_app_update(
         return Err("deb/rpm 安装由 apt 或 dnf 管理，FontFerry 不会覆盖包管理器文件".into());
     }
 
-    let endpoint = update_endpoint(&channel)?;
-    let updater = app_updater(&app, endpoint, state.github_proxy_url.clone())?;
-    let Some(update) = updater.check().await.map_err(app_update_error)? else {
-        return Ok(false);
-    };
-    update
-        .download_and_install(|_, _| {}, || {})
+    let (_, update) = state
+        .pending_update
+        .lock()
         .await
-        .map_err(|error| error.to_string())?;
+        .take()
+        .filter(|(selected, update)| selected == &channel && update.version == version)
+        .ok_or_else(|| "更新版本或通道已变更，请重新检查程序更新".to_owned())?;
+    let bytes = update
+        .download(|_, _| {}, || {})
+        .await
+        .map_err(|e| e.to_string())?;
+    let _guard = state
+        .engine
+        .acquire_operation_lock()
+        .map_err(|e| e.to_string())?;
+    update.install(bytes).map_err(|e| e.to_string())?;
     Ok(true)
 }
 

@@ -5,7 +5,7 @@ use regex::Regex;
 use time::OffsetDateTime;
 use walkdir::WalkDir;
 
-use crate::{font::is_font_path, inspect_font_file};
+use crate::font::{is_font_path, scan_metadata};
 
 const MAX_SCANNED_FILES: usize = 50_000;
 
@@ -31,7 +31,7 @@ pub fn scan_font_awesome() -> Option<ObservedFont> {
             if !entry.file_type().is_file() || !is_font_path(entry.path()) {
                 continue;
             }
-            let Ok(font) = inspect_font_file(entry.path()) else {
+            let Ok(font) = scan_metadata(entry.path()) else {
                 continue;
             };
             let names = format!(

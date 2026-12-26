@@ -6,7 +6,7 @@
 
 [下载 v0.2.0-alpha.8](https://github.com/teckc/fontferry/releases/tag/v0.2.0-alpha.8) · [常见问题](docs/faq.md) · [产品章程](docs/product.md) · [架构约束](docs/architecture.md) · [贡献指南](CONTRIBUTING.md)
 
-## 候选版 0.2.0-rc.3
+## 候选版 0.2.0-rc.4
 
 适合在一两台电脑上长期使用固定字体的人。按编程、正文、中文、标题、界面和图标筛选。17 个可安装来源提供默认字体包的离线字样，另有 2 个来源只提醒。安装包不含字体文件。
 

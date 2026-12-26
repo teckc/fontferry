@@ -139,39 +139,55 @@ impl PlatformFontInstaller {
         self.paths.data.join("font-operation.json")
     }
 
+    fn owned_hashes(&self, previous: &InstalledFont) -> Result<BTreeMap<PathBuf, String>> {
+        let directory = self.system.directory()?;
+        let mut hashes = BTreeMap::new();
+        for path in &previous.owned_files {
+            if path.parent() != Some(directory.as_path()) || !crate::font::is_font_path(path) {
+                return Err(FontFerryError::State(
+                    "字体路径不属于当前用户的安装目录，未改动文件".into(),
+                ));
+            }
+            let hash = file_hash(path)?;
+            check_owned_name(&previous.font_id, path, &hash)?;
+            hashes.insert(path.clone(), hash);
+        }
+        if hashes.is_empty() || hashes.len() != previous.owned_files.len() {
+            return Err(FontFerryError::State(
+                "受管字体的文件记录为空或含有重复路径".into(),
+            ));
+        }
+        Ok(hashes)
+    }
+
     fn backup(
         &self,
         previous: &InstalledFont,
-    ) -> Result<(RollbackSnapshot, BTreeMap<PathBuf, String>)> {
+        hashes: &BTreeMap<PathBuf, String>,
+    ) -> Result<RollbackSnapshot> {
         let directory = self.paths.backups.join(Uuid::new_v4().to_string());
         fs::create_dir(&directory).map_err(platform_error)?;
-        let mut hashes = BTreeMap::new();
-        for source in &previous.owned_files {
-            let hash = file_hash(source)?;
+        for (source, hash) in hashes {
             let name = source
                 .file_name()
                 .ok_or_else(|| FontFerryError::Platform("owned file has no name".into()))?;
             let destination = directory.join(name);
             copy_new(source, &destination)?;
-            if file_hash(&destination)? != hash {
+            if file_hash(&destination)? != *hash {
                 return Err(FontFerryError::Platform(
                     "backup verification failed".into(),
                 ));
             }
-            hashes.insert(source.clone(), hash);
         }
         let mut manifest = File::create(directory.join("manifest.json")).map_err(platform_error)?;
         serde_json::to_writer(&mut manifest, &hashes)
             .map_err(|e| FontFerryError::State(e.to_string()))?;
         manifest.sync_all().map_err(platform_error)?;
-        Ok((
-            RollbackSnapshot {
-                version: previous.version.clone(),
-                variant_ids: previous.variant_ids.clone(),
-                backup_directory: directory,
-            },
-            hashes,
-        ))
+        Ok(RollbackSnapshot {
+            version: previous.version.clone(),
+            variant_ids: previous.variant_ids.clone(),
+            backup_directory: directory,
+        })
     }
 
     fn begin(
@@ -190,10 +206,14 @@ impl PlatformFontInstaller {
         self.system.check_ready()?;
         let directory = self.system.directory()?;
         fs::create_dir_all(&directory).map_err(platform_error)?;
-        let old_files: BTreeSet<_> = old
-            .into_iter()
-            .flat_map(|item| item.owned_files.iter().cloned())
-            .collect();
+        // Read each managed file once before any mutation. A path alone
+        // does not prove ownership if another program has replaced its bytes.
+        let old_hashes = old
+            .map(|item| self.owned_hashes(item))
+            .transpose()?
+            .unwrap_or_default();
+        let old_files: BTreeSet<_> = old_hashes.keys().cloned().collect();
+        let by_hash: BTreeMap<_, _> = old_hashes.iter().map(|(path, hash)| (hash, path)).collect();
         self.system.check_conflicts(prepared, &old_files)?;
         let mut target = BTreeMap::new();
         let mut sources = BTreeMap::new();
@@ -214,10 +234,7 @@ impl PlatformFontInstaller {
             // Full digest avoids prefix collisions; identical payloads share one managed path.
             let mut path = directory.join(format!("{font_id}-{hash}.{extension}"));
             // Reuse legacy managed names when their full content matches.
-            if let Some(existing) = old_files
-                .iter()
-                .find(|p| file_hash(p).is_ok_and(|h| h == hash))
-            {
+            if let Some(&existing) = by_hash.get(&hash) {
                 path = existing.clone();
             }
             if fs::symlink_metadata(&path).is_ok() && !old_files.contains(&path) {
@@ -229,13 +246,7 @@ impl PlatformFontInstaller {
             target.insert(path.clone(), hash);
             sources.insert(path, item.path.clone());
         }
-        let (backup, old_hashes) = match old {
-            Some(old) => {
-                let (snapshot, hashes) = self.backup(old)?;
-                (Some(snapshot), hashes)
-            }
-            None => (None, BTreeMap::new()),
-        };
+        let backup = old.map(|item| self.backup(item, &old_hashes)).transpose()?;
         let operation = Operation {
             operation_id: Some(Uuid::new_v4().to_string()),
             font_id: font_id.to_owned(),
@@ -245,6 +256,7 @@ impl PlatformFontInstaller {
             old_hashes,
             target,
         };
+        self.validate_operation(&operation)?;
         let mut journal = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -354,7 +366,12 @@ impl PlatformFontInstaller {
                 .backup_directory
                 .strip_prefix(&self.paths.backups)
                 .map_err(|_| invalid())?;
-            if relative.as_os_str().is_empty()
+            let current_layout = relative
+                .to_str()
+                .is_some_and(|name| Uuid::parse_str(name).is_ok());
+            let legacy_layout = relative.parent() == Some(Path::new(&operation.font_id));
+            if (!current_layout && !legacy_layout)
+                || relative.as_os_str().is_empty()
                 || relative
                     .components()
                     .any(|c| !matches!(c, std::path::Component::Normal(_)))
@@ -526,7 +543,8 @@ impl FontInstaller for PlatformFontInstaller {
                 ));
             }
             this.system.check_ready()?;
-            let (backup, old_hashes) = this.backup(&installed)?;
+            let old_hashes = this.owned_hashes(&installed)?;
+            let backup = this.backup(&installed, &old_hashes)?;
             let operation = Operation {
                 operation_id: Some(Uuid::new_v4().to_string()),
                 font_id: installed.font_id.clone(),
@@ -536,6 +554,7 @@ impl FontInstaller for PlatformFontInstaller {
                 old_hashes,
                 target: BTreeMap::new(),
             };
+            this.validate_operation(&operation)?;
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -558,15 +577,27 @@ impl FontInstaller for PlatformFontInstaller {
     ) -> Result<InstallOutcome> {
         let (this, snapshot, current) = (self.clone(), snapshot.clone(), current.clone());
         tokio::task::spawn_blocking(move || {
-            let manifest_path = snapshot.backup_directory.join("manifest.json");
-            let manifest: Option<BTreeMap<PathBuf, String>> = if manifest_path.exists() {
-                Some(
-                    serde_json::from_slice(&fs::read(&manifest_path).map_err(platform_error)?)
-                        .map_err(|e| FontFerryError::State(e.to_string()))?,
-                )
-            } else {
-                None
-            }; // Legacy snapshots remain readable; font parsing is still mandatory.
+            let directory = &snapshot.backup_directory;
+            let legacy =
+                directory.parent() == Some(this.paths.backups.join(&current.font_id).as_path());
+            if current.previous.as_ref() != Some(&snapshot)
+                || (!legacy && directory.parent() != Some(this.paths.backups.as_path()))
+                || !fs::symlink_metadata(directory)
+                    .map_err(platform_error)?
+                    .is_dir()
+            {
+                return Err(FontFerryError::State("恢复快照与当前字体记录不符".into()));
+            }
+            let manifest_path = directory.join("manifest.json");
+            let manifest: Option<BTreeMap<PathBuf, String>> =
+                if !legacy || manifest_path.try_exists().map_err(platform_error)? {
+                    Some(
+                        serde_json::from_slice(&fs::read(&manifest_path).map_err(platform_error)?)
+                            .map_err(|e| FontFerryError::State(e.to_string()))?,
+                    )
+                } else {
+                    None
+                }; // Legacy snapshots remain readable; font parsing is still mandatory.
             if let Some(manifest) = &manifest {
                 if manifest.is_empty() {
                     return Err(FontFerryError::NoRollbackSnapshot);
@@ -602,7 +633,9 @@ impl FontInstaller for PlatformFontInstaller {
                         "backup contains non-regular file".into(),
                     ));
                 }
-                prepared.push(crate::inspect_font_file(&entry.path())?);
+                let font = crate::inspect_font_file(&entry.path())?;
+                check_owned_name(&current.font_id, &font.path, &font.sha256)?;
+                prepared.push(font);
             }
             if prepared.is_empty() {
                 return Err(FontFerryError::NoRollbackSnapshot);
@@ -617,6 +650,30 @@ impl FontInstaller for PlatformFontInstaller {
         .await
         .map_err(|e| FontFerryError::State(e.to_string()))?
     }
+}
+
+// alpha.5 stored a 12-digit digest and optionally a numeric collision suffix.
+fn check_owned_name(font_id: &str, path: &Path, hash: &str) -> Result<()> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix(font_id))
+        .and_then(|s| s.strip_prefix('-'));
+    if stem.is_some_and(|s| {
+        let (digest, suffix) = s
+            .split_once('-')
+            .map_or((s, None), |(digest, suffix)| (digest, Some(suffix)));
+        (digest == hash && suffix.is_none())
+            || (digest.len() == 12
+                && hash.starts_with(digest)
+                && suffix.is_none_or(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit())))
+    }) {
+        return Ok(());
+    }
+    Err(FontFerryError::State(format!(
+        "文件 {} 已被替换或与管理记录不符，已停止操作并保留原文件。请先备份并恢复字渡安装的版本。",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    )))
 }
 
 // NotFound is the only benign absence. Symlinks, access errors and changed bytes
@@ -1737,6 +1794,63 @@ mod tests {
                 .is_symlink()
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn externally_replaced_file_blocks_entire_batch_before_mutation() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let (installer, system, state) = setup(root.path())?;
+        let font = definition()?;
+        let a = prepared(root.path(), "a.ttf", b"a")?;
+        let b = prepared(root.path(), "b.ttf", b"b")?;
+        let first = record(
+            &font,
+            "1",
+            installer.install(&font, "1", &[a.clone(), b], None).await?,
+        );
+        installer
+            .commit(&state, &first.font_id, Some(&first))
+            .await?;
+        installer.finish(&state).await?;
+        let registration = system.registered.lock().map_err(|_| "lock")?.clone();
+        let path = &first.owned_files[1];
+        fs::write(path, b"external replacement")?;
+        assert!(
+            installer
+                .install(&font, "2", &[a], Some(&first))
+                .await
+                .is_err()
+        );
+        assert!(installer.uninstall(&first).await.is_err());
+        assert_eq!(fs::read(path)?, b"external replacement");
+        assert_eq!(*system.registered.lock().map_err(|_| "lock")?, registration);
+        assert_eq!(state.get_installed(&font.id).await?, Some(first));
+        assert_eq!(fs::read_dir(&installer.paths.backups)?.count(), 0);
+        assert!(!installer.journal().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn recognizes_only_original_and_legacy_managed_filenames() {
+        let hash = "a".repeat(64);
+        for suffix in ["aaaaaaaaaaaa", "aaaaaaaaaaaa-1", &hash] {
+            assert!(
+                check_owned_name(
+                    "family-name",
+                    Path::new(&format!("family-name-{suffix}.ttf")),
+                    &hash
+                )
+                .is_ok()
+            );
+        }
+        for name in [
+            "family-aaaaaaaaaaaa.ttf",
+            "family-name-a.ttf",
+            "family-name-aaaaaaaaaaaa-other.ttf",
+            "family-name-bbbbbbbbbbbb.ttf",
+        ] {
+            assert!(check_owned_name("family-name", Path::new(name), &hash).is_err());
+        }
     }
 
     #[tokio::test]

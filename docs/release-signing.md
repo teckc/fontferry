@@ -52,6 +52,10 @@ cargo xtask sign-catalog catalog/builtin/catalog.json catalog.json.sig
 - updater Ed25519 签名不能替代 Windows Authenticode 或 macOS Developer ID。
 - deb/rpm 由 apt/dnf 更新，应用内 updater 只处理 AppImage。
 
+## 首版版本顺序
+
+已发布的 Debian 包版本为 `0.2.0-alpha.8`，Debian 会把 `0.2.0` 视作更旧的包。首个稳定版本建议从 `0.2.1` 起，正式构建前以 `dpkg --compare-versions` 及真实包管理器升级为准，不能只比较 SemVer。发布清单中的校验文件使用下载后的文件名，可在下载目录执行 `sha256sum -c SHA256SUMS`。
+
 ## 发布检查
 
 1. `cargo xtask check`

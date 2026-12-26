@@ -75,7 +75,7 @@ pub struct InstallReport {
 }
 
 pub struct FontEngine {
-    catalog: HashMap<String, FontDefinition>,
+    catalog: tokio::sync::RwLock<HashMap<String, FontDefinition>>,
     releases: Arc<dyn ReleaseSource>,
     artifacts: Arc<dyn ArtifactSource>,
     preparer: Arc<dyn FontPreparer>,
@@ -90,7 +90,10 @@ impl std::fmt::Debug for FontEngine {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("FontEngine")
-            .field("catalog_size", &self.catalog.len())
+            .field(
+                "catalog_size",
+                &self.catalog.try_read().ok().map(|items| items.len()),
+            )
             .field("staging_root", &self.staging_root)
             .finish_non_exhaustive()
     }
@@ -108,10 +111,12 @@ impl FontEngine {
         staging_root: PathBuf,
     ) -> Self {
         Self {
-            catalog: catalog
-                .into_iter()
-                .map(|font| (font.id.clone(), font))
-                .collect(),
+            catalog: tokio::sync::RwLock::new(
+                catalog
+                    .into_iter()
+                    .map(|font| (font.id.clone(), font))
+                    .collect(),
+            ),
             releases,
             artifacts,
             preparer,
@@ -129,14 +134,22 @@ impl FontEngine {
         self
     }
 
-    pub fn fonts(&self) -> Vec<FontDefinition> {
-        let mut fonts: Vec<_> = self.catalog.values().cloned().collect();
+    /// Publish a persisted source while its caller still holds the operation lock.
+    pub async fn source_saved(&self, definition: FontDefinition) {
+        self.catalog
+            .write()
+            .await
+            .insert(definition.id.clone(), definition);
+    }
+
+    pub async fn fonts(&self) -> Vec<FontDefinition> {
+        let mut fonts: Vec<_> = self.catalog.read().await.values().cloned().collect();
         fonts.sort_by(|left, right| left.name.cmp(&right.name));
         fonts
     }
 
     pub async fn check_font(&self, font_id: &str) -> Result<UpdateStatus> {
-        let font = self.font(font_id)?;
+        let font = &self.font(font_id).await?;
         let releases = self.releases.releases(font, &font.version_provider).await?;
         let latest = select_latest(
             &releases,
@@ -197,7 +210,7 @@ impl FontEngine {
         version: Option<&str>,
         variants: &[String],
     ) -> Result<InstallCandidate> {
-        let font = self.font(font_id)?;
+        let font = &self.font(font_id).await?;
         validate_install(font, variants)?;
         let releases = self.releases.releases_for(font, version).await?;
         let release = requested_release(
@@ -263,7 +276,7 @@ impl FontEngine {
     ) -> Result<InstallReport> {
         request.variant_ids.sort();
         request.variant_ids.dedup();
-        let font = self.font(&request.font_id)?.clone();
+        let font = self.font(&request.font_id).await?;
         validate_install(&font, &request.variant_ids)?;
         progress(InstallStage::Check);
         let releases = self
@@ -393,7 +406,7 @@ impl FontEngine {
         Ok(match self.state.policy(font_id).await? {
             UpdatePolicy::Manual => "manual",
             UpdatePolicy::Paused => "paused",
-            policy @ UpdatePolicy::Automatic(_) => match self.catalog.get(font_id) {
+            policy @ UpdatePolicy::Automatic(_) => match self.catalog.read().await.get(font_id) {
                 Some(font) if Self::grant(font)? == policy => "automatic",
                 _ => "changed",
             },
@@ -408,7 +421,7 @@ impl FontEngine {
             return Err(FontFerryError::UnknownFont(font_id.into()));
         }
         let policy = if enabled {
-            let font = self.font(font_id)?;
+            let font = &self.font(font_id).await?;
             if font.delivery_policy != DeliveryPolicy::AutoInstall {
                 return Err(FontFerryError::ReminderOnly);
             }
@@ -440,7 +453,7 @@ impl FontEngine {
                 .await?;
             return Ok(None);
         };
-        let variants = update_variants(self.font(font_id)?, Some(&current));
+        let variants = update_variants(&self.font(font_id).await?, Some(&current));
         match self
             .install_inner(
                 InstallRequest {
@@ -597,9 +610,12 @@ impl FontEngine {
         self.installer.recover(self.state.as_ref()).await
     }
 
-    fn font(&self, font_id: &str) -> Result<&FontDefinition> {
+    async fn font(&self, font_id: &str) -> Result<FontDefinition> {
         self.catalog
+            .read()
+            .await
             .get(font_id)
+            .cloned()
             .ok_or_else(|| FontFerryError::UnknownFont(font_id.to_owned()))
     }
 

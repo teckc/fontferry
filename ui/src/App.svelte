@@ -16,6 +16,7 @@
   type Page = "dashboard" | "catalog" | "sources" | "activity" | "settings";
   type Theme = "system" | "light" | "dark";
   import type { Operation } from "./operations";
+  import Diagnostics from "./components/Diagnostics.svelte";
   import FontDetails from "./components/FontDetails.svelte";
   import Specimen from "./components/Specimen.svelte";
   import FontList from "./components/FontList.svelte";
@@ -55,7 +56,7 @@
   let savingProxy = false;
   let networkProbe: NetworkProbe | null = null;
   let returnFontId: string | null = null;
-  let appUpdateAvailable = false;
+  let appUpdateVersion: string | null = null;
   let theme: Theme = "system";
   let operation: Operation | null = null;
 
@@ -101,7 +102,8 @@
     const previous = data.updateChannel ?? "stable";
     savingChannel = true;
     error = "";
-    appUpdateAvailable = false;
+    appUpdateVersion = null;
+    message = "";
     try {
       await invoke("set_update_channel", { channel: updateChannel });
       data.updateChannel = updateChannel === "beta" ? "beta" : "stable";
@@ -446,17 +448,34 @@
   };
 
   async function saveSource() {
+    if (operation) return;
+    message = "";
     error = "";
-    const repository = sourceRepository.trim();
-    const homepage = sourceHomepage.trim() || `https://github.com/${repository}`;
+    const id = sourceId.trim();
     const notifyOnly = sourceKind === "metadata";
+    const repository = sourceRepository.trim().replace(/^https:\/\/github\.com\//i, "").replace(/\/(?:releases\/?)?$/, "").replace(/\.git$/i, "");
+    const homepage = notifyOnly ? sourceHomepage.trim() : `https://github.com/${repository}`;
+    if (!/^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$/.test(id)) {
+      error = "唯一名称请用 2–64 位小写字母、数字或中划线，首尾不能是中划线。";
+      return;
+    }
+    if (notifyOnly ? !/^https:\/\//i.test(homepage) : !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) {
+      error = notifyOnly ? "请填写公开 HTTPS 地址。" : "请粘贴 GitHub 仓库链接，或输入 owner/repository。";
+      return;
+    }
+    const replace = data.userSourceIds?.includes(id) ?? false;
+    if (installed(id) || (!replace && data.fonts.some(font => font.id === id))) {
+      error = "这个唯一名称已被内置或已安装的字体使用，请换一个名称。";
+      return;
+    }
+    if (replace && !window.confirm(`替换自定义来源「${id}」？原有版本记录和许可确认将清除。`)) return;
     const definition: FontDefinition = {
-      id: sourceId.trim(),
+      id,
       name: sourceName.trim(),
       description: "用户添加的字体",
       homepage,
       license: {
-        name: "用户确认的上游许可证",
+        name: "上游许可（请在来源页核对）",
         url: homepage,
         spdx: null,
         revision: "user-source-v1",
@@ -470,7 +489,7 @@
       artifactProvider:
         sourceKind === "github" ? { type: "githubAsset", repository } : null,
       deliveryPolicy: notifyOnly ? "notifyOnly" : "autoInstall",
-      versionPolicy: {},
+      versionPolicy: notifyOnly ? {} : { upstreamLatest: true },
       variants: notifyOnly
         ? []
         : [
@@ -484,11 +503,21 @@
           ],
       platforms: ["windows", "macos", "linux"],
     };
+    operation = { kind: "save-source", title: "核对字体来源", detail: homepage };
     try {
-      await invoke("save_source", { definition });
-      message = "字体已保存，重启字渡后即可看到";
+      await invoke("save_source", { definition, replace });
+      await load();
+      const added = data.fonts.find(font => font.id === id);
+      if (!added || blocked) return;
+      sourceId = sourceName = sourceRepository = sourceHomepage = "";
+      topic = query = "";
+      policy = management = "all";
+      page = "catalog";
+      openFont(added);
     } catch (cause) {
       error = String(cause);
+    } finally {
+      operation = null;
     }
   }
 
@@ -545,6 +574,7 @@
     error = "";
     message = "";
     try {
+      appUpdateVersion = null;
       const update = await invoke<{ available: boolean; version: string | null }>(
         "check_app_update",
         { channel: updateChannel },
@@ -552,7 +582,7 @@
       message = update.available
         ? `字渡 ${update.version} 可用`
         : "字渡已是当前更新通道的最新版本";
-      appUpdateAvailable = update.available;
+      appUpdateVersion = update.available ? update.version : null;
     } catch (cause) {
       error = String(cause);
       message = "";
@@ -562,7 +592,9 @@
   }
 
   async function installAppUpdate() {
-    if (operation || savingChannel) return;
+    if (operation || savingChannel || !appUpdateVersion) return;
+    const version = appUpdateVersion;
+    appUpdateVersion = null;
     operation = {
       kind: "install-app",
       title: "正在下载字渡更新",
@@ -572,7 +604,7 @@
     message = "";
     try {
       const installed = await invoke<boolean>("install_app_update", {
-        channel: updateChannel,
+        channel: updateChannel, version,
       });
       message = installed
         ? "更新已开始安装；请按系统提示完成或重新启动字渡"
@@ -677,6 +709,7 @@
         <h2>暂时无法读取本机字体状态</h2>
         <p>若另一个任务正在运行，请等它结束后重试。若账本或恢复日志出现问题，请保留数据库、日志和备份，不要删除后重新安装。</p>
         <button class="primary" onclick={load}>重新读取</button>
+        <Diagnostics {error} {blocked} channel={updateChannel} scheduled={data.scheduleEnabled} />
       </section>
     {:else if page === "dashboard"}
       {#if !myFonts.length}
@@ -793,7 +826,7 @@
     {:else if page === "sources"}
       <section class="split">
         <article class="panel form">
-          <div class="panel-title"><div><h2>添加字体</h2><p>保存到这台电脑，不会上传</p></div><span class="pill reminder">自定义</span></div>
+          <div class="panel-title"><div><h2>添加字体</h2><p>保存前连接所填来源核对版本，配置仅保存在本机</p></div><span class="pill reminder">自定义</span></div>
           <label>检查方式
             <select bind:value={sourceKind}>
               <option value="github">GitHub Releases</option>
@@ -805,12 +838,12 @@
             <label>字体名称<input bind:value={sourceName} placeholder="My Font" /></label>
           </div>
           {#if sourceKind === "github"}
-            <label>GitHub 仓库<input bind:value={sourceRepository} placeholder="owner/repository" /></label>
+            <label>GitHub 仓库<input bind:value={sourceRepository} placeholder="https://github.com/owner/repository" /></label>
             <label>下载文件匹配规则（高级）<input bind:value={sourceAssetPattern} /></label>
           {:else}
             <label>公开 HTTPS 地址<input bind:value={sourceHomepage} placeholder="https://example.com/font/" /></label>
           {/if}
-          <button class="primary" onclick={saveSource} disabled={!sourceId || !sourceName}>保存来源</button>
+          <button class="primary" onclick={saveSource} disabled={!!operation || !sourceId.trim() || !sourceName.trim()}>保存来源</button>
         </article>
         <article class="panel guidance">
           <h2>添加前请确认</h2>
@@ -859,14 +892,15 @@
             {#if operation?.kind === "check-app"}<span class="button-spinner"></span>{/if}
             {operation?.kind === "check-app" ? "正在检查…" : "检查程序更新"}
           </button>
-          {#if appUpdateAvailable}
+          {#if appUpdateVersion}
             <button class="quiet" onclick={installAppUpdate} disabled={operation !== null}>
               {#if operation?.kind === "install-app"}<span class="button-spinner"></span>{/if}
-              {operation?.kind === "install-app" ? "正在下载…" : "安装更新"}
+              {operation?.kind === "install-app" ? "正在下载…" : `安装更新 ${appUpdateVersion}`}
             </button>
           {/if}
           <p><a href="https://github.com/teckc/fontferry/releases" target="_blank" rel="noreferrer">前往发行页手动下载安装包</a></p>
           <p class="muted">通过系统软件商店安装的版本，请在系统中更新。</p>
+          <Diagnostics {error} channel={updateChannel} scheduled={data.scheduleEnabled} />
         </article>
         <article class="panel">
           <h2>字体列表</h2>

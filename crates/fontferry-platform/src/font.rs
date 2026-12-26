@@ -330,7 +330,31 @@ fn read_font_bytes(path: &Path) -> Result<Vec<u8>> {
 
 pub fn inspect_font_file(path: &Path) -> Result<PreparedFont> {
     let bytes = read_font_bytes(path)?;
-    let face = Face::parse(&bytes, 0)
+    let info = font_metadata(path, &bytes)?;
+    Ok(PreparedFont {
+        path: path.to_path_buf(),
+        family: info.family,
+        style: info.style,
+        postscript_name: info.postscript_name,
+        version: info.version,
+        sha256: hex::encode(Sha256::digest(&bytes)),
+    })
+}
+
+pub(crate) struct FontMetadata {
+    pub family: String,
+    pub style: String,
+    pub postscript_name: Option<String>,
+    pub version: Option<String>,
+}
+
+pub(crate) fn scan_metadata(path: &Path) -> Result<FontMetadata> {
+    // Discovery needs names, not a full hash of every font on the computer.
+    font_metadata(path, &read_font_bytes(path)?)
+}
+
+fn font_metadata(path: &Path, bytes: &[u8]) -> Result<FontMetadata> {
+    let face = Face::parse(bytes, 0)
         .map_err(|_| FontFerryError::FontRejected(format!("invalid font '{}'", path.display())))?;
     let name = |id| {
         face.names()
@@ -351,13 +375,11 @@ pub fn inspect_font_file(path: &Path) -> Result<PreparedFont> {
             .trim()
             .to_owned()
     });
-    Ok(PreparedFont {
-        path: path.to_path_buf(),
+    Ok(FontMetadata {
         family,
         style,
         postscript_name: name(name_id::POST_SCRIPT_NAME),
         version,
-        sha256: hex::encode(Sha256::digest(&bytes)),
     })
 }
 

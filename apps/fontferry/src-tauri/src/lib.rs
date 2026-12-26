@@ -35,6 +35,7 @@ pub struct AppState {
     state: Arc<SqliteState>,
     http: Arc<HttpClient>,
     github_proxy_url: Option<Url>,
+    pending_update: tokio::sync::Mutex<Option<(String, tauri_plugin_updater::Update)>>,
     paths: AppPaths,
     _log_guard: tracing_appender::non_blocking::WorkerGuard,
 }
@@ -209,6 +210,7 @@ fn create_state() -> Result<AppState> {
         engine,
         state,
         http,
+        pending_update: tokio::sync::Mutex::new(None),
         github_proxy_url: github_proxy_port.map(local_proxy_url).transpose()?,
         paths,
         _log_guard: log_guard,
@@ -253,7 +255,7 @@ fn init_logging(paths: &AppPaths) -> Result<tracing_appender::non_blocking::Work
 
 async fn check_all(engine: &FontEngine) -> Vec<std::result::Result<UpdateStatus, String>> {
     let mut statuses = Vec::new();
-    for font in engine.fonts() {
+    for font in engine.fonts().await {
         statuses.push(
             engine
                 .check_font(&font.id)

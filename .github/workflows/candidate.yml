@@ -54,7 +54,7 @@ jobs:
       - name: Build candidate without release credentials
         shell: bash
         run: |
-          node -e 'const fs=require("node:fs"); const p="apps/fontferry/src-tauri/tauri.conf.json"; const c=JSON.parse(fs.readFileSync(p)); c.bundle.createUpdaterArtifacts=false; if(process.platform==="darwin") c.bundle.macOS.signingIdentity="-"; fs.writeFileSync(p, JSON.stringify(c));'
+          node -e 'const fs=require("node:fs"); const p="apps/fontferry/src-tauri/tauri.conf.json"; const c=JSON.parse(fs.readFileSync(p)); c.bundle.createUpdaterArtifacts=false; fs.writeFileSync(p, JSON.stringify(c));'
           node node_modules/@tauri-apps/cli/tauri.js build --config apps/fontferry/src-tauri/tauri.conf.json --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" -- --locked
       - name: Check universal app from disk image
         if: runner.os == 'macOS'
@@ -95,6 +95,9 @@ jobs:
           grep -F "$image" "$HOME/.config/systemd/user/fontferry-update.service"
           APPIMAGE_EXTRACT_AND_RUN=1 "$image" schedule --disable
           test "$(systemctl --user is-enabled fontferry-update.timer)" = disabled
+      - name: Install, upgrade and remove Debian packages
+        if: runner.os == 'Linux'
+        run: bash scripts/linux-package-smoke.sh target/x86_64-unknown-linux-gnu/release/bundle deb
       - name: Upload bundles
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -140,3 +143,18 @@ jobs:
         if: matrix.scenario == 'upgrade'
         shell: pwsh
         run: ./scripts/windows-product-acceptance.ps1 -BundlePath windows-bundle -Version ((Get-Content package.json -Raw | ConvertFrom-Json).version) -VerifyUpgrade
+
+  fedora:
+    name: Fedora RPM upgrade and removal
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: linux-x64
+          path: linux-bundle
+      - run: bash scripts/linux-package-smoke.sh linux-bundle rpm

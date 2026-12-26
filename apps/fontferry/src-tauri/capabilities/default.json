@@ -7,7 +7,6 @@
     "core:default",
     "notification:default",
     "opener:default",
-    "process:default",
-    "updater:default"
+    "process:default"
   ]
 }
