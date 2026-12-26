@@ -1,6 +1,6 @@
 # FontFerry 版本交付单
 
-## 0.2.0-rc.4 日常维护候选版
+## 0.2.1 稳定版候选
 
 **未发布。** 公开测试版仍为 alpha.8。候选包来自 [Candidate](https://github.com/teckc/fontferry/actions/workflows/candidate.yml?query=branch%3Afeature%2Fdaily-use)，与同一提交的 [CI](https://github.com/teckc/fontferry/actions/workflows/ci.yml?query=branch%3Afeature%2Fdaily-use) 配套检查。每次构建以提交号区分。
 
@@ -19,10 +19,11 @@
 | Windows | [安装与计划任务](../scripts/windows-installer-smoke.ps1)、[标准用户安装、代理重试、冲突和上版升级](../scripts/windows-font-flow.mjs) |
 | macOS、Linux | [Fira Code 6.1 → 6.2 → 恢复 → 移除](../crates/fontferry-platform/examples/native_fonts.rs)，另一个进程检查系统可见性 |
 | 程序更新 | [用锁定的更新器复验历史签名包](../apps/fontferry/src-tauri/examples/updater_smoke.rs)；Linux 另验隔离 AppImage 替换及损坏包拒绝 |
+| 候选自更新 | [隔离演练](../scripts/candidate-upgrade.mjs)：在托管环境中使用临时密钥和本地清单，验证 0.2.0-alpha.8 → 0.2.1 的安装结果、拒绝损坏包与设置保留 |
 | Linux 发行包 | [Ubuntu、Fedora 安装、升级、移除与账本保留](../scripts/linux-package-smoke.sh) |
 | 包与系统调度 | [候选构建](../.github/workflows/candidate.yml)：DMG、NSIS、Debian 包、RPM 元数据、AppImage、各平台任务启停 |
 
-**边界**：候选流程没有独立发布目录、正式平台证书、公证或 updater 签名。Windows 安装路径迁移不等于所有旧进程都已停用。Windows 普通卸载尝试移除本程序任务；macOS、Linux 移动或卸载应用前需先关闭每日检查。宿主机自动化不能替代真实桌面应用选字、不同发行版安装、冷启动及跨版本自更新演练。发布决定另行作出。
+**边界**：候选流程没有独立发布目录、正式平台证书、公证或正式 updater 签名。Windows 安装路径迁移不等于所有旧进程都已停用。Windows 普通卸载尝试移除本程序任务；macOS、Linux 移动或卸载应用前需先关闭每日检查。宿主机自动化不能替代真实桌面应用选字、不同发行版安装、冷启动及跨版本自更新演练。发布决定另行作出。
 
 ## v0.2.0-alpha.8 字体包选择
 

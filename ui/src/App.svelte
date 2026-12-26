@@ -598,7 +598,7 @@
     operation = {
       kind: "install-app",
       title: "正在下载字渡更新",
-      detail: "正在下载并验证更新包。完成前请不要关闭字渡。",
+      detail: "正在下载并验证更新包。安装后字渡会重新启动。",
     };
     error = "";
     message = "";
@@ -607,7 +607,7 @@
         channel: updateChannel, version,
       });
       message = installed
-        ? "更新已开始安装；请按系统提示完成或重新启动字渡"
+        ? "已完成更新，正在重新启动字渡"
         : "没有可安装的程序更新";
     } catch (cause) {
       error = String(cause);
@@ -887,7 +887,7 @@
         </article>
         <article class="panel">
           <h2>程序更新 · {appVersion}</h2>
-          <div class="setting-row"><span><strong>更新通道</strong><small>候选构建不推送到更新通道。未提供更新清单时请查看发行页。</small></span><select aria-label="程序更新通道" bind:value={updateChannel} onchange={changeUpdateChannel} disabled={operation !== null || savingChannel}><option value="stable">稳定版</option><option value="beta">测试版</option></select></div>
+          <div class="setting-row"><span><strong>更新通道</strong><small>稳定版只接收正式版本；测试版也会收到预发布版本。</small></span><select aria-label="程序更新通道" bind:value={updateChannel} onchange={changeUpdateChannel} disabled={operation !== null || savingChannel}><option value="stable">稳定版</option><option value="beta">测试版</option></select></div>
           <button class="primary" onclick={checkAppUpdate} disabled={operation !== null}>
             {#if operation?.kind === "check-app"}<span class="button-spinner"></span>{/if}
             {operation?.kind === "check-app" ? "正在检查…" : "检查程序更新"}

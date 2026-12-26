@@ -1,3 +1,5 @@
+mod app_update;
+use app_update::{AppUpdate, PendingUpdate};
 mod cli;
 mod commands;
 use cli::{Cli, run_cli};
@@ -35,7 +37,7 @@ pub struct AppState {
     state: Arc<SqliteState>,
     http: Arc<HttpClient>,
     github_proxy_url: Option<Url>,
-    pending_update: tokio::sync::Mutex<Option<(String, tauri_plugin_updater::Update)>>,
+    pending_update: tokio::sync::Mutex<PendingUpdate>,
     paths: AppPaths,
     _log_guard: tracing_appender::non_blocking::WorkerGuard,
 }
@@ -106,14 +108,6 @@ struct NetworkProbe {
 #[derive(Clone, Copy, Debug, Deserialize)]
 struct ScheduleInput {
     enabled: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AppUpdate {
-    available: bool,
-    version: Option<String>,
-    notes: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -210,7 +204,7 @@ fn create_state() -> Result<AppState> {
         engine,
         state,
         http,
-        pending_update: tokio::sync::Mutex::new(None),
+        pending_update: Default::default(),
         github_proxy_url: github_proxy_port.map(local_proxy_url).transpose()?,
         paths,
         _log_guard: log_guard,

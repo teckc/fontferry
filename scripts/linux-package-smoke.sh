@@ -14,7 +14,7 @@ case "$2" in
     echo "66dfa7c98bd0127d3248c2c4314f40201117c67abc56e53fc87bd0595729e215  $tmp/old.deb" | sha256sum -c -
     version=$(dpkg-deb -f "${deb[0]}" Version)
     dpkg --compare-versions "$version" gt "$(dpkg-deb -f "$tmp/old.deb" Version)"
-    dpkg --compare-versions "$version" gt 0.2.0-rc.3
+    dpkg --compare-versions "$version" gt 0.2.0-rc.4
     export XDG_DATA_HOME="$tmp/data" XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache"
     sudo dpkg -i "$tmp/old.deb"
     /usr/bin/fontferry doctor

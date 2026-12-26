@@ -2,6 +2,12 @@ import { readdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+export function updaterTargets(name) {
+  return name.endsWith('setup.exe') ? ['windows-x86_64']
+    : name.endsWith('.app.tar.gz') ? ['darwin-x86_64', 'darwin-aarch64']
+    : name.endsWith('.AppImage') ? ['linux-x86_64'] : [];
+}
+
 export function updaterManifest(root, repository, tag, now = new Date()) {
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !/^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(tag)) {
     throw new Error('Invalid release repository or version tag');
@@ -15,9 +21,7 @@ export function updaterManifest(root, repository, tag, now = new Date()) {
       const artifact = file.slice(0, -4);
       if (!existsSync(artifact)) throw new Error(`Missing signed artifact: ${artifact}`);
       const name = basename(artifact);
-      const keys = name.endsWith('setup.exe') ? ['windows-x86_64']
-        : name.endsWith('.app.tar.gz') ? ['darwin-x86_64', 'darwin-aarch64']
-        : name.endsWith('.AppImage') ? ['linux-x86_64'] : [];
+      const keys = updaterTargets(name);
       if (!keys.length) continue;
       const signature = readFileSync(file, 'utf8').trim();
       if (!signature) throw new Error(`Empty signature: ${file}`);

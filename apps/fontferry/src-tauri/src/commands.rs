@@ -415,7 +415,8 @@ pub(super) async fn set_update_channel(
     state: State<'_, AppState>,
 ) -> std::result::Result<(), String> {
     update_endpoint(&channel)?;
-    state.pending_update.lock().await.take();
+    let mut pending = state.pending_update.lock().await;
+    *pending = PendingUpdate::default();
     state
         .state
         .set_setting("update-channel", &channel)
@@ -452,38 +453,15 @@ pub(super) async fn check_app_update(
     state: State<'_, AppState>,
 ) -> std::result::Result<AppUpdate, String> {
     let mut pending = state.pending_update.lock().await;
-    *pending = None;
+    *pending = PendingUpdate::default();
     let endpoint = update_endpoint(&channel)?;
     let updater = app_updater(&app, endpoint, state.github_proxy_url.clone())?;
-    let Some(update) = updater.check().await.map_err(app_update_error)? else {
-        return Ok(AppUpdate {
-            available: false,
-            version: None,
-            notes: None,
-        });
-    };
-    if channel == "stable"
-        && update
-            .version
-            .split('+')
-            .next()
-            .is_some_and(|version| version.contains('-'))
-    {
-        return Err("稳定通道返回了预发布版本，已停止更新".into());
-    }
-    let offer = AppUpdate {
-        available: true,
-        version: Some(update.version.clone()),
-        notes: update.body.clone(),
-    };
-    // Keep the exact download URL and signature shown by this check. Never
-    // replace the user's selection with a fresh /latest at install time.
-    *pending = Some((channel, update));
-    Ok(offer)
+    pending.check(channel, updater).await
 }
 
 #[tauri::command]
 pub(super) async fn install_app_update(
+    app: tauri::AppHandle,
     channel: String,
     version: String,
     state: State<'_, AppState>,
@@ -493,34 +471,20 @@ pub(super) async fn install_app_update(
         return Err("deb/rpm 安装由 apt 或 dnf 管理，FontFerry 不会覆盖包管理器文件".into());
     }
 
-    let (_, update) = state
+    state
         .pending_update
         .lock()
         .await
-        .take()
-        .filter(|(selected, update)| selected == &channel && update.version == version)
-        .ok_or_else(|| "更新版本或通道已变更，请重新检查程序更新".to_owned())?;
-    let bytes = update
-        .download(|_, _| {}, || {})
-        .await
-        .map_err(|e| e.to_string())?;
-    let _guard = state
-        .engine
-        .acquire_operation_lock()
-        .map_err(|e| e.to_string())?;
-    update.install(bytes).map_err(|e| e.to_string())?;
+        .install(channel, version, || {
+            state
+                .engine
+                .acquire_operation_lock()
+                .map_err(|e| e.to_string())
+        })
+        .await?;
+    // Windows exits inside install(); macOS and AppImage need an explicit restart.
+    app.request_restart();
     Ok(true)
-}
-
-fn app_update_error(error: tauri_plugin_updater::Error) -> String {
-    use tauri_plugin_updater::Error::*;
-    match error {
-        ReleaseNotFound | Serialization(_) => "更新通道暂无可用清单，请前往发行页获取安装包".into(),
-        TargetNotFound(_) | TargetsNotFound(_) => {
-            "此更新通道暂无适用于本机的安装包，请查看发行页".into()
-        }
-        _ => error.to_string(),
-    }
 }
 
 fn app_updater(
@@ -530,6 +494,7 @@ fn app_updater(
 ) -> std::result::Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app
         .updater_builder()
+        .timeout(std::time::Duration::from_secs(180))
         .endpoints(vec![endpoint])
         .map_err(|error| error.to_string())?;
     if let Some(proxy) = proxy {

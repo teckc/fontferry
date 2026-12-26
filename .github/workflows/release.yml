@@ -30,7 +30,7 @@ jobs:
           [[ "$tag" =~ ^v0\.2\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             test "$GITHUB_REF" = refs/heads/main
-            [[ "$tag" == *-alpha.* ]]
+            [[ "$tag" == *-alpha.* || "$tag" != *-* ]]
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             test "$GITHUB_REF_NAME" = "$tag"
           else
@@ -242,4 +242,8 @@ jobs:
             gh release view beta >/dev/null 2>&1 || \
               gh release create beta --target "$GITHUB_SHA" --prerelease --title "FontFerry beta channel"
             gh release upload beta "${artifacts[@]}" --clobber
+          elif [[ "$tag" != *-* ]]; then
+            # Beta clients should also graduate to stable. Payload URLs already
+            # point to the immutable version tag, not to the rolling channel.
+            gh release upload beta release-files/latest.json --clobber
           fi
