@@ -37,6 +37,13 @@ pub(super) async fn dashboard(
         );
     }
     Ok(Dashboard {
+        user_source_ids: state
+            .state
+            .list_user_sources()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|source| source.id)
+            .collect(),
         tracked_ids: tracked_ids(&state, &installed).await?,
         update_modes,
         fonts: state.engine.fonts(),

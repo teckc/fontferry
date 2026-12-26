@@ -7,8 +7,7 @@ export type OperationKind =
     | "set-automatic"
     | "save-version"
     | "check-app"
-    | "install-app"
-    | "refresh-catalog";
+    | "install-app";
 export type Operation = {
     kind: OperationKind;
     title: string;

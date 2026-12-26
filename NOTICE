@@ -1,8 +1,9 @@
 FontFerry
 Copyright 2026 teckc
 
-Font files, font names, upstream logos, and trademarks are not part of the
-FontFerry distribution and are not licensed under Apache-2.0. Each catalog
+FontFerry does not bundle font files. Font names, upstream logos and trademarks
+are not licensed under Apache-2.0. The offline specimens are rasterized samples
+of the default upstream packages listed in ui/src/specimens/specimens.tsv. Each catalog
 entry records its upstream license and homepage. FontFerry downloads artifacts
 directly from their declared upstream sources.
 

@@ -17,6 +17,10 @@
   type Theme = "system" | "light" | "dark";
   import type { Operation } from "./operations";
   import FontDetails from "./components/FontDetails.svelte";
+  import Specimen from "./components/Specimen.svelte";
+  import FontList from "./components/FontList.svelte";
+  import { version as appVersion } from "../../package.json";
+  let requestedVersion: string | null = null;
   import ActivityPage from "./components/ActivityPage.svelte";
 
   let page: Page = "dashboard";
@@ -183,6 +187,7 @@
   }
 
   function openFont(font: FontDefinition) {
+    requestedVersion = null;
     selected = font;
     candidate = null;
     installFailureKind = "";
@@ -287,7 +292,7 @@
     try {
       candidate = await invoke<InstallCandidate>("prepare_font_install", {
         fontId: font.id,
-        version: null,
+        version: requestedVersion,
         variantIds: selectedVariants,
       });
     } catch (cause) {
@@ -325,6 +330,7 @@
         progress,
       });
       candidate = null;
+      requestedVersion = null;
       data.installed = [...data.installed.filter((item) => item.fontId !== font.id), report.installed];
       data.statuses = data.statuses.filter((item) => item.fontId !== font.id);
       if (report.cleanupPending) {
@@ -368,6 +374,7 @@
   async function rollback(font: Pick<FontDefinition, "id" | "name">) {
     if (operation || !window.confirm(`将 ${font.name} 恢复到上一版？恢复前会暂停该字体的自动安装。`)) return;
     candidate = null;
+    requestedVersion = null;
     operation = { kind: "rollback-font", title: `正在恢复 ${font.name}`, detail: "正在恢复上一版本，请稍候。" };
     error = "";
     message = "";
@@ -541,25 +548,6 @@
     }
   }
 
-  async function refreshCatalog() {
-    if (operation) return;
-    operation = {
-      kind: "refresh-catalog",
-      title: "正在更新字体列表",
-      detail: "正在获取并验证最新字体信息。",
-    };
-    error = "";
-    message = "";
-    try {
-      message = await invoke<string>("refresh_catalog");
-    } catch (cause) {
-      error = String(cause);
-      message = "";
-    } finally {
-      operation = null;
-    }
-  }
-
   $: filteredFonts = data.fonts.filter((font) => {
     const text = [font.name, font.id, font.description, ...(font.tags ?? []), ...(font.variants ?? []).map(v => v.name)].join(" ").toLowerCase();
     const managed = data.installed.some((item) => item.fontId === font.id);
@@ -586,8 +574,8 @@
     .filter(id => !data.installed.some(font => font.fontId === id))
     .map(id => ({ font: data.fonts.find(f => f.id === id), status: data.statuses.find(s => s.fontId === id) }));
   $: updateCount = data.statuses.filter(item => item.currentVersion && item.updateAvailable && !item.fromCache).length;
-  $: suggestions = ["smiley-sans", "maple-mono", "lxgw-wenkai", "inter"]
-    .flatMap(id => data.fonts.filter(font => font.id === id));
+  $: suggestions = ["smiley-sans", "maple-mono", "lxgw-wenkai", "inter", "fira-code", "jetbrains-mono"]
+    .flatMap(id => data.fonts.filter(font => font.id === id && !data.userSourceIds?.includes(id))).slice(0, 4);
   $: topics = [...new Set(data.fonts.flatMap(font => font.tags ?? []))];
 </script>
 
@@ -595,7 +583,7 @@
   <title>FontFerry</title>
 </svelte:head>
 
-<div class="shell">
+<div class="shell" inert={!!selected}>
   <aside>
     <div class="brand">
       <div class="brandmark" aria-hidden="true">
@@ -656,9 +644,8 @@
         <section class="starter-grid" aria-label="推荐字体">
           {#each suggestions as font}
             <button onclick={() => openFont(font)}>
-              <small>{font.tags?.join(" · ") ?? font.id}</small>
-              <strong>{font.name}</strong>
-              <span>{font.description}</span>
+              <div class="card-top"><strong>{font.name}</strong><small>{font.tags?.join(" · ")}</small></div>
+              {#if !data.userSourceIds?.includes(font.id)}<Specimen id={font.id} />{/if}
             </button>
           {/each}
         </section>
@@ -701,6 +688,11 @@
         {@const font = data.fonts.find(f => f.id === id)}
         {#if font && !myFonts.length && !suggestions.includes(font)}<button class="quiet" onclick={() => openFont(font)}>{font.name} · 重试</button>{/if}
       {/each}
+      <FontList {data} open={(font, version, variants) => {
+        openFont(font);
+        requestedVersion = version;
+        selectedVariants = variants.slice();
+      }} />
     {:else if page === "catalog"}
       <div class="topics" role="group" aria-label="按用途筛选">
         {#each ["", ...topics] as tag}
@@ -732,7 +724,11 @@
           {@const update = status(font.id)}
           <button class="font-card" onclick={() => openFont(font)}>
             <div class="card-top">
-              <span class="font-avatar large">{font.name.slice(0, 1)}</span>
+              {#if font.deliveryPolicy === "autoInstall" && !data.userSourceIds?.includes(font.id)}
+                <Specimen id={font.id} />
+              {:else}
+                <span class="font-avatar large">{font.name.slice(0, 1)}</span>
+              {/if}
               <span title={font.tags?.join(" · ")} class:reminder={font.deliveryPolicy === "notifyOnly"} class="pill">
                 {font.deliveryPolicy === "autoInstall" ? "可安装" : "只提醒"}
               </span>
@@ -812,8 +808,8 @@
           <button class="primary" onclick={setSchedule}>保存</button>
         </article>
         <article class="panel">
-          <h2>程序更新</h2>
-          <div class="setting-row"><span><strong>更新通道</strong><small>稳定版更可靠；测试版可以提前体验新功能</small></span><select aria-label="程序更新通道" bind:value={updateChannel} onchange={changeUpdateChannel} disabled={operation !== null || savingChannel}><option value="stable">稳定版</option><option value="beta">测试版</option></select></div>
+          <h2>程序更新 · {appVersion}</h2>
+          <div class="setting-row"><span><strong>更新通道</strong><small>候选构建不推送到更新通道。未提供更新清单时请查看发行页。</small></span><select aria-label="程序更新通道" bind:value={updateChannel} onchange={changeUpdateChannel} disabled={operation !== null || savingChannel}><option value="stable">稳定版</option><option value="beta">测试版</option></select></div>
           <button class="primary" onclick={checkAppUpdate} disabled={operation !== null}>
             {#if operation?.kind === "check-app"}<span class="button-spinner"></span>{/if}
             {operation?.kind === "check-app" ? "正在检查…" : "检查程序更新"}
@@ -830,11 +826,7 @@
         <article class="panel">
           <h2>字体列表</h2>
           <div class="setting-row"><span><strong>内置字体</strong><small>随字渡提供，离线也可查看</small></span><span class="pill">可用</span></div>
-          <div class="setting-row"><span><strong>在线字体列表</strong><small>更新失败时继续使用上次保存的内容</small></span></div>
-          <button class="quiet" onclick={refreshCatalog} disabled={operation !== null}>
-            {#if operation?.kind === "refresh-catalog"}<span class="button-spinner"></span>{/if}
-            {operation?.kind === "refresh-catalog" ? "正在更新…" : "更新字体列表"}
-          </button>
+          <p class="muted">目录随应用更新。检查字体更新时只查询已管理和已记录版本的字体。</p>
         </article>
         <article class="panel">
           <h2>外观</h2>
@@ -852,6 +844,8 @@
 </div>
 
 <FontDetails bind:selected bind:selectedVariants bind:manualVersion bind:licenseAccepted {message} {error} {operation}
+  showSpecimen={!!selected && !data.userSourceIds?.includes(selected.id)}
+  bind:requestedVersion
   mode={data.updateModes?.[selected?.id ?? ""] ?? "manual"} scheduleEnabled={data.scheduleEnabled} {setAutomatic}
   {candidate} {installFailureKind} {failedChecks} installedFonts={data.installed} statuses={data.statuses}
   {toggleVariant} {check} {previewInstall} {install} {configureNetwork} {remove} {rollback} {saveManualVersion} />

@@ -1,7 +1,17 @@
 <script lang="ts">
   import type { FontDefinition, InstallCandidate, InstalledFont, UpdateStatus, UpdateMode, Variant } from "../types";
+  import Specimen from "./Specimen.svelte";
+  export let showSpecimen: boolean;
   import type { Operation } from "../operations";
   export let selected: FontDefinition | null;
+  export let requestedVersion: string | null;
+  function focusDrawer(node: HTMLElement) {
+    const previous = document.activeElement;
+    node.querySelector("button")?.focus();
+    return { destroy() {
+      if (previous instanceof HTMLElement) queueMicrotask(() => previous.focus());
+    }};
+  }
   export let selectedVariants: string[];
   export let manualVersion: string;
   export let mode: UpdateMode;
@@ -42,13 +52,18 @@
   </label>
 {/snippet}
 
+<svelte:window onkeydown={event => {
+  if (event.key === "Escape" && !operation && selected) selected = null;
+}} />
+
 {#if selected}
   <div class="backdrop" role="presentation" onclick={(event) => !operation && event.target === event.currentTarget && (selected = null)}>
-    <div class="drawer" role="dialog" aria-modal="true" aria-label={selected.name}>
+    <div class="drawer" use:focusDrawer role="dialog" aria-modal="true" aria-label={selected.name}>
       <button class="close" aria-label="关闭" disabled={operation !== null} onclick={() => (selected = null)}>×</button>
       <p class="eyebrow">{selected.id}</p>
       <h1>{selected.name}</h1>
       <p class="lead">{selected.description}</p>
+      {#if showSpecimen}<Specimen id={selected.id} detail />{/if}
       {#if error}<div class="notice error" role="alert">{error}</div>{/if}
       {#if error && installFailureKind === "network"}
         <button class="quiet" onclick={() => configureNetwork(selected!.id)} disabled={operation !== null}>打开网络设置</button>
@@ -121,6 +136,12 @@
           <button class="quiet" onclick={() => saveManualVersion(selected!)} disabled={operation !== null}>保存</button>
         </div>
       {/if}
+      {#if requestedVersion}
+        <div class="setting-row">
+          <strong>清单指定版本 · {requestedVersion}</strong>
+          <button class="quiet" disabled={!!operation} onclick={() => { requestedVersion = null; candidate = null; error = ""; }}>改用最新版本</button>
+        </div>
+      {/if}
       {#if candidate}
         <div class="license-line">
           <strong>确认安装 {candidate.version}</strong>
@@ -138,7 +159,7 @@
         {#if selected.deliveryPolicy === "autoInstall"}
           <button class="primary" onclick={() => candidate ? install(selected!) : previewInstall(selected!)} disabled={!selectedVariants.length || operation !== null || installFailureKind === "recovery" || (selected.license.requiresAcceptance && !licenseAccepted)}>
             {#if operation?.kind === "install-font"}<span class="button-spinner"></span>{/if}
-            {operation?.kind === "install-font" ? "正在安装…" : candidate ? "确认安装" : installLabel}
+            {operation?.kind === "install-font" ? "正在安装…" : candidate ? "确认安装" : requestedVersion ? "核对清单版本" : installLabel}
           </button>
         {:else}
           <a class="primary link" href={selected.homepage} target="_blank" rel="noreferrer">前往官方渠道</a>

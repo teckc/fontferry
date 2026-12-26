@@ -89,6 +89,7 @@ export interface Activity {
 export type UpdateMode = "manual" | "automatic" | "paused" | "changed";
 
 export interface Dashboard {
+  userSourceIds?: string[];
   trackedIds?: string[];
   updateModes?: Record<string, UpdateMode>;
   updateChannel?: "stable" | "beta";

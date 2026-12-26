@@ -52,6 +52,7 @@ impl std::fmt::Debug for AppState {
 #[serde(rename_all = "camelCase")]
 struct Dashboard {
     tracked_ids: Vec<String>,
+    user_source_ids: Vec<String>,
     fonts: Vec<FontDefinition>,
     installed: Vec<InstalledFont>,
     statuses: Vec<UpdateStatus>,

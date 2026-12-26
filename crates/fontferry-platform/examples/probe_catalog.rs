@@ -37,6 +37,20 @@ async fn probe(client: &HttpClient, font: &FontDefinition, all: bool) -> Result<
         )
         .await?;
     let prepared = SafeFontPreparer.prepare(&files, staging.path()).await?;
+    if let Some(dir) = std::env::var_os("FONTFERRY_SPECIMENS") {
+        let renderer = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/render-specimen.sh");
+        let status = std::process::Command::new("bash")
+            .arg(renderer)
+            .arg(dir)
+            .arg(&font.id)
+            .arg(&release.version)
+            .args(prepared.iter().map(|f| &f.path))
+            .status()?;
+        if !status.success() {
+            return Err("could not render font specimen".into());
+        }
+    }
     let families: std::collections::BTreeSet<_> = prepared.iter().map(|f| &f.family).collect();
     println!(
         "{} {}: {} files, {:?}",
