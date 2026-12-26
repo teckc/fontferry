@@ -343,8 +343,11 @@ impl StateRepository for SqliteState {
         if before.is_none() || after.is_none() {
             transaction
                 .execute(
-                    "DELETE FROM settings WHERE key = ?1",
-                    [format!("update-policy:{font_id}")],
+                    "DELETE FROM settings WHERE key IN (?1, ?2)",
+                    params![
+                        format!("update-policy:{font_id}"),
+                        format!("last-notified:{font_id}")
+                    ],
                 )
                 .map_err(error)?;
         }

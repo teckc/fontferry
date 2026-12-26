@@ -5,6 +5,7 @@ export type OperationKind =
     | "remove-font"
     | "rollback-font"
     | "set-automatic"
+    | "save-schedule"
     | "save-version"
     | "check-app"
     | "install-app";

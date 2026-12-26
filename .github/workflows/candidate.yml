@@ -89,6 +89,12 @@ jobs:
           systemctl --user start fontferry-update.service
           "$binary" schedule --disable
           test "$(systemctl --user is-enabled fontferry-update.timer)" = disabled
+          image=$(realpath "$bundles"/appimage/*.AppImage)
+          chmod +x "$image"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$image" schedule --enable
+          grep -F "$image" "$HOME/.config/systemd/user/fontferry-update.service"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$image" schedule --disable
+          test "$(systemctl --user is-enabled fontferry-update.timer)" = disabled
       - name: Upload bundles
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -98,7 +104,11 @@ jobs:
           if-no-files-found: error
 
   windows-smoke:
-    name: Windows installer smoke test
+    name: Windows (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [installer, fonts, upgrade]
     needs: build
     if: ${{ !cancelled() }}
     runs-on: windows-2025
@@ -109,6 +119,7 @@ jobs:
           name: windows-x64
           path: windows-bundle
       - name: Test the candidate installer on Windows
+        if: matrix.scenario == 'installer'
         shell: pwsh
         run: ./scripts/windows-installer-smoke.ps1 -BundlePath windows-bundle -Version ((Get-Content package.json -Raw | ConvertFrom-Json).version)
       - name: Set up Node.js 24
@@ -116,9 +127,11 @@ jobs:
         with:
           node-version: "24"
       - name: Test real font installation and retry as a standard Windows user
+        if: matrix.scenario == 'fonts'
         shell: pwsh
         run: ./scripts/windows-product-acceptance.ps1 -BundlePath windows-bundle -Version ((Get-Content package.json -Raw | ConvertFrom-Json).version)
 
       - name: Upgrade the previous release with a managed Windows font
+        if: matrix.scenario == 'upgrade'
         shell: pwsh
         run: ./scripts/windows-product-acceptance.ps1 -BundlePath windows-bundle -Version ((Get-Content package.json -Raw | ConvertFrom-Json).version) -VerifyUpgrade

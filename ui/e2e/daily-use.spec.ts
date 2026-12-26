@@ -97,3 +97,20 @@ test("portable selections omit paths and authorize no downloads", async ({ page 
   await page.getByRole("button", { name: "改用最新版本" }).click();
   await expect(page.getByRole("button", { name: "确认安装" })).toHaveCount(0);
 });
+
+test("a locked ledger leaves an actionable window, not an empty library", async ({ page }) => {
+  await page.addInitScript(() => {
+    let blocked = true;
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
+      invoke: async () => {
+        if (blocked) { blocked = false; throw new Error("账本正在使用"); }
+        return { fonts: [], installed: [], statuses: [], activities: [], trackedIds: [] };
+      }
+    }});
+  });
+  await page.goto("/");
+  await expect(page.getByRole("alert")).toContainText("账本正在使用");
+  await expect(page.getByRole("button", { name: "浏览字体" })).toHaveCount(0);
+  await page.getByRole("button", { name: "重新读取" }).click();
+  await expect(page.getByRole("button", { name: "浏览字体" })).toBeVisible();
+});

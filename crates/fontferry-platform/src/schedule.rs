@@ -224,6 +224,44 @@ mod platform {
 
     use super::{ScheduleResult, SchedulerKind, checked_output, command_error, run};
 
+    // current_exe() inside an AppImage points into a temporary mount. Use the
+    // outer executable only when the running binary really belongs to APPDIR.
+    fn launcher(
+        executable: &Path,
+        app_dir: Option<&Path>,
+        image: Option<&Path>,
+    ) -> Result<std::path::PathBuf> {
+        if let Some(root) = app_dir
+            && root.is_absolute()
+            && executable.starts_with(root)
+        {
+            let file = image
+                .filter(|path| path.is_absolute() && path.is_file() && !path.starts_with(root))
+                .ok_or_else(|| {
+                    FontFerryError::Platform(
+                        "找不到可供定时任务启动的 AppImage，请将它存放到固定位置后重试".into(),
+                    )
+                })?;
+            return Ok(file.to_owned());
+        }
+        Ok(executable.to_owned())
+    }
+
+    #[test]
+    fn timer_uses_outer_image_not_ephemeral_mount()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let image = dir.path().join("Font Ferry.AppImage");
+        fs::write(&image, b"example")?;
+        let root = dir.path().join("mount");
+        let inner = root.join("usr/bin/fontferry");
+        assert_eq!(launcher(&inner, Some(&root), Some(&image))?, image);
+        assert!(launcher(&inner, Some(&root), None).is_err());
+        let deb = Path::new("/usr/bin/fontferry");
+        assert_eq!(launcher(deb, Some(&root), Some(&image))?, deb);
+        Ok(())
+    }
+
     const SERVICE: &str = "fontferry-update.service";
     const TIMER: &str = "fontferry-update.timer";
 
@@ -236,7 +274,14 @@ mod platform {
             .join("systemd")
             .join("user");
         fs::create_dir_all(&directory).map_err(command_error)?;
-        let command = systemd_escape(&executable.to_string_lossy());
+        let executable = launcher(
+            executable,
+            env::var_os("APPDIR").as_deref().map(Path::new),
+            env::var_os("APPIMAGE").as_deref().map(Path::new),
+        )?;
+        let command = systemd_escape(executable.to_str().ok_or_else(|| {
+            FontFerryError::Platform("systemd requires a UTF-8 executable path".into())
+        })?);
         fs::write(
             directory.join(SERVICE),
             format!(

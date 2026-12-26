@@ -1,9 +1,17 @@
 use super::*;
 
 #[tauri::command]
-pub(super) async fn dashboard(
-    state: State<'_, AppState>,
-) -> std::result::Result<Dashboard, String> {
+pub(super) async fn dashboard(app: tauri::AppHandle) -> std::result::Result<Dashboard, String> {
+    // Open the window before scanning or taking the process lock. An unavailable
+    // ledger must leave recovery feedback accessible, not terminate a GUI process.
+    if app.try_state::<AppState>().is_none() {
+        let state = tauri::async_runtime::spawn_blocking(create_state)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:#}"))?;
+        app.manage(state);
+    }
+    let state = app.state::<AppState>();
     state
         .engine
         .recover()

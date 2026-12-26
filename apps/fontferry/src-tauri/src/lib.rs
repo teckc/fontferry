@@ -132,7 +132,6 @@ pub fn run() -> Result<()> {
 }
 
 fn run_gui() -> Result<()> {
-    let state = create_state()?;
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -144,7 +143,6 @@ fn run_gui() -> Result<()> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(state)
         .invoke_handler(tauri::generate_handler![
             commands::dashboard,
             commands::check_font,
@@ -170,7 +168,6 @@ fn run_gui() -> Result<()> {
 
 fn create_state() -> Result<AppState> {
     let paths = AppPaths::discover()?;
-    let log_guard = init_logging(&paths)?;
     let verifier = CatalogVerifier::from_base64(CATALOG_PUBLIC_KEY).ok();
     let catalog = load_embedded_or_cached(
         CATALOG_JSON.as_bytes(),
@@ -207,6 +204,7 @@ fn create_state() -> Result<AppState> {
         )
         .with_operation_lock(paths.data.join("operations.lock")),
     );
+    let log_guard = init_logging(&paths)?;
     Ok(AppState {
         engine,
         state,

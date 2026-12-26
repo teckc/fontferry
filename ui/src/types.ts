@@ -28,6 +28,7 @@ export interface FontDefinition {
   artifactProvider: (Record<string, unknown> & { type: string }) | null;
   deliveryPolicy: DeliveryPolicy;
   versionPolicy: {
+    upstreamLatest?: boolean;
     major?: number | null;
     maximumVersion?: string | null;
     updatesThrough?: string | null;

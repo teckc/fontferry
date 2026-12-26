@@ -27,6 +27,7 @@
   let data: Dashboard = { fonts: [], installed: [], statuses: [], activities: [] };
   let selected: FontDefinition | null = null;
   let loading = true;
+  let blocked = false;
   let message = "";
   let error = "";
   let query = "";
@@ -74,7 +75,7 @@
       const id = localStorage.getItem("fontferry-retry-font");
       localStorage.removeItem("fontferry-retry-font");
       const font = data.fonts.find((item) => item.id === id);
-      if (font) {
+      if (!blocked && font) {
         page = "catalog";
         openFont(font);
       }
@@ -165,6 +166,7 @@
     error = "";
     try {
       data = await invoke<Dashboard>("dashboard");
+      blocked = false;
       scheduleEnabled = data.scheduleEnabled ?? false;
       githubProxyPort = data.githubProxyPort ?? undefined;
       if (!channelLoaded) {
@@ -172,6 +174,8 @@
         channelLoaded = true;
       }
     } catch (cause) {
+      blocked = true;
+      selected = null;
       error = String(cause);
     } finally {
       loading = false;
@@ -459,6 +463,8 @@
   }
 
   async function setSchedule() {
+    if (operation) return;
+    operation = { kind: "save-schedule", title: "保存每日检查设置", detail: "正在更新系统计划任务。" };
     try {
       error = "";
       message = "";
@@ -475,7 +481,8 @@
       }
       error = String(cause);
       scheduleEnabled = data.scheduleEnabled ?? false;
-
+    } finally {
+      operation = null;
     }
   }
 
@@ -584,7 +591,7 @@
 </svelte:head>
 
 <div class="shell" inert={!!selected}>
-  <aside>
+  <aside inert={loading || blocked}>
     <div class="brand">
       <div class="brandmark" aria-hidden="true">
         <span>字</span>
@@ -606,7 +613,7 @@
       <div>
         <h1>{navigation.find((item) => item.id === page)?.label}</h1>
       </div>
-      {#if !loading && data.trackedIds?.length !== 0}
+      {#if !loading && !blocked && data.trackedIds?.length !== 0}
         <button class="primary" onclick={checkAllUpdates} disabled={operation !== null}>
           {#if operation?.kind === "check-fonts"}<span class="button-spinner"></span>{/if}
           {operation?.kind === "check-fonts" ? "正在检查…" : "检查字体更新"}
@@ -633,6 +640,12 @@
 
     {#if loading}
       <section class="loading"><div></div><p>正在读取字体状态…</p></section>
+    {:else if blocked}
+      <section class="panel">
+        <h2>暂时无法读取本机字体状态</h2>
+        <p>若另一个任务正在运行，请等它结束后重试。若账本或恢复日志出现问题，请保留数据库、日志和备份，不要删除后重新安装。</p>
+        <button class="primary" onclick={load}>重新读取</button>
+      </section>
     {:else if page === "dashboard"}
       {#if !myFonts.length}
         <section class="first-use">
@@ -652,7 +665,7 @@
       {:else}
         <section class="panel">
           <div class="panel-title"><div><h2>我的字体 · {myFonts.length}</h2>
-            <p>{data.scheduleEnabled === null ? "每日检查状态待确认" : data.scheduleEnabled ? "每日检查已开启" : "每日检查已关闭"} · {updateCount} 项已确认更新</p></div>
+            <p>{data.scheduleEnabled === null ? "每日检查状态待确认" : data.scheduleEnabled ? "每日检查已开启" : "每日检查已关闭"} · {updateCount} 项可用更新</p></div>
             <button class="quiet" onclick={() => (page = "catalog")}>浏览字体</button>
           </div>
           <div class="rows">
@@ -804,8 +817,8 @@
         <article class="panel">
           <h2>后台检查</h2>
           {#if data.scheduleEnabled === null}<p role="status">上次计划任务操作未完成，实际状态尚未确认。请选择目标状态并重新保存。</p>{/if}
-          <label class="switch-row"><span><strong>每天检查我的字体</strong><small>关闭窗口后仍会检查。默认只提醒，只有在字体详情中明确允许的字体才会自动安装。</small></span><input type="checkbox" bind:checked={scheduleEnabled} /></label>
-          <button class="primary" onclick={setSchedule}>保存</button>
+          <label class="switch-row"><span><strong>每天检查我的字体</strong><small>关闭窗口后仍会检查。默认只提醒，只有在字体详情中明确允许的字体才会自动安装。</small></span><input type="checkbox" bind:checked={scheduleEnabled} disabled={!!operation} /></label>
+          <button class="primary" onclick={setSchedule} disabled={!!operation}>保存</button>
         </article>
         <article class="panel">
           <h2>程序更新 · {appVersion}</h2>
