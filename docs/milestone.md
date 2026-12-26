@@ -1,13 +1,13 @@
 # FontFerry 版本交付单
 
-## 0.2.0-rc.2 日常维护候选版
+## 0.2.0-rc.3 日常维护候选版
 
 **未发布。** 公开测试版仍为 alpha.8。候选包来自 [Candidate](https://github.com/teckc/fontferry/actions/workflows/candidate.yml?query=branch%3Afeature%2Fdaily-use)，与同一提交的 [CI](https://github.com/teckc/fontferry/actions/workflows/ci.yml?query=branch%3Afeature%2Fdaily-use) 配套检查。每次构建以提交号区分。
 
 - 17 个可安装来源和 2 个仅提醒来源。默认包使用真实字体渲染的[离线字样索引](../ui/src/specimens/specimens.tsv)。不在后台预取字体。
 - 概览提供常用字体、更新方式、版本与恢复入口。字体清单按本机目录核对版本和变体，不能导入任意 URL、安装权限或文件路径。
 - 开启每日检查不代表允许安装。逐字体授权；定义变化暂停自动安装，恢复上一版前持久暂停。旧目录项缺失时仍能使用本机账本和快照。
-- 默认跟随本机网络，兼容内置服务的 TUN 合成地址。GitHub 匿名额度耗尽时可从作者发布页核对当前版本；此路径只支持手动确认。
+- 默认跟随本机网络，兼容内置服务的 TUN 合成地址。GitHub 匿名额度耗尽时，已授权的字体可通过发布页的 SHA-256 自动更新。缺少摘要时保留旧版，记录原因并推迟到下次检查。
 - 后台只检查已管理或有记录的字体。16 个正式版 GitHub 源按作者的 Latest 选择，朱雀仿宋按预发布规则选择。确认时复查标签和制品，不靠未验证的缓存继续。
 
 | 范围 | 验收入口 |

@@ -144,7 +144,14 @@
       {/if}
       {#if candidate}
         {#if candidate.viaReleasePage}
-          <p class="muted" role="status">GitHub API 已限流，已从作者发布页核对当前版本。请确认下方附件，本次仅支持手动安装。</p>
+          <p class="muted" role="status">
+            GitHub API 已限流，已从作者发布页核对当前版本。
+            {#if candidate.hasAssetIdentity}
+              下载后将核验附件的 SHA-256。
+            {:else}
+              附件缺少完整校验信息。{mode === "automatic" && scheduleEnabled ? "无需手动操作，字渡将在下次检查时重试。" : ""}
+            {/if}
+          </p>
         {/if}
         <div class="license-line">
           <strong>确认安装 {candidate.version}</strong>

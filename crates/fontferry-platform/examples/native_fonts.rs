@@ -13,7 +13,11 @@ use std::{
     sync::Arc,
 };
 
-struct FiraFixtures(PathBuf);
+struct FiraFixtures {
+    root: PathBuf,
+    // Simulate a release page for the newer archive, pinned by native-font-smoke.sh.
+    update_digest: String,
+}
 
 #[async_trait]
 impl ReleaseSource for FiraFixtures {
@@ -27,8 +31,8 @@ impl ReleaseSource for FiraFixtures {
                 assets: vec![ReleaseAsset {
                     id: None,
                     name: format!("Fira_Code_v{v}.zip"),
-                    size: 1,
-                    digest: None,
+                    size: 0,
+                    digest: (v == "6.2").then(|| self.update_digest.clone()),
                     url: "https://example.invalid/fixture".into(),
                 }],
             })
@@ -47,7 +51,7 @@ impl ArtifactSource for FiraFixtures {
         _: &Path,
     ) -> Result<Vec<DownloadedArtifact>> {
         Ok(vec![DownloadedArtifact {
-            path: self.0.join(format!("{}.zip", release.version)),
+            path: self.root.join(format!("{}.zip", release.version)),
             include_all: false,
             required_members: font.variants[0].archive_members.clone(),
         }])
@@ -113,7 +117,13 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         "not a clean test profile"
     );
     let state = Arc::new(SqliteState::open(&paths.database())?);
-    let source = Arc::new(FiraFixtures(root.join("fixtures")));
+    use sha2::{Digest, Sha256};
+    let fixtures = root.join("fixtures");
+    let digest = Sha256::digest(std::fs::read(fixtures.join("6.2.zip"))?);
+    let source = Arc::new(FiraFixtures {
+        root: fixtures,
+        update_digest: format!("sha256:{}", hex::encode(digest)),
+    });
     let catalog = parse_catalog(include_bytes!("../../../catalog/builtin/catalog.json"))?;
     let engine = FontEngine::new(
         catalog.fonts,
@@ -137,6 +147,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     assert_visible(true)?;
     let update = engine.check_font(id).await?;
     assert!(update.update_available);
+    assert!(update.candidate_id.is_some());
     assert!(engine.update_installed(&update).await?.is_none());
     engine.set_automatic(id, true).await?;
     let second = engine

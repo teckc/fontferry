@@ -30,6 +30,8 @@ pub enum FontFerryError {
     Platform(String),
     #[error("state operation failed: {0}")]
     State(String),
+    #[error("{0}")]
+    RateLimited(String),
     #[error("网络操作失败：{0}")]
     Network(String),
 }

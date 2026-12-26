@@ -38,6 +38,7 @@ pub struct HttpClient {
     inner: Client,
     downloads: Client,
     github_reset: Arc<AtomicI64>,
+    github_retry_after: Arc<AtomicI64>,
 }
 
 #[derive(Clone, Debug)]
@@ -126,6 +127,7 @@ impl HttpClient {
             inner,
             downloads,
             github_reset: Arc::default(),
+            github_retry_after: Arc::default(),
         })
     }
 
@@ -302,6 +304,10 @@ enum GithubMetadata {
 impl HttpClient {
     async fn github_metadata(&self, url: Url) -> Result<GithubMetadata> {
         // All fonts in one check share the same anonymous API quota.
+        let retry_after = self.github_retry_after.load(Ordering::Relaxed);
+        if retry_after > OffsetDateTime::now_utc().unix_timestamp() {
+            return Err(FontFerryError::RateLimited(rate_limit_message(retry_after)));
+        }
         let reset = self.github_reset.load(Ordering::Relaxed);
         if reset > OffsetDateTime::now_utc().unix_timestamp() {
             return Ok(GithubMetadata::Limited(reset));
@@ -326,7 +332,14 @@ impl HttpClient {
             if response.status() != reqwest::StatusCode::FORBIDDEN
                 || headers.contains_key("retry-after")
             {
-                return Err(FontFerryError::Network(rate_limit_message(reset)));
+                let retry_after = headers
+                    .get("retry-after")
+                    .and_then(|value| value.to_str().ok()?.parse::<i64>().ok())
+                    .filter(|seconds| (1..=86400).contains(seconds))
+                    .map_or(reset, |seconds| now + seconds);
+                self.github_retry_after
+                    .store(retry_after, Ordering::Relaxed);
+                return Err(FontFerryError::RateLimited(rate_limit_message(retry_after)));
             }
             self.github_reset.store(reset, Ordering::Relaxed);
             return Ok(GithubMetadata::Limited(reset));

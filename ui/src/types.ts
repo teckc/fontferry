@@ -64,6 +64,7 @@ export interface InstallCandidate {
   version: string;
   assetNames: string[];
   viaReleasePage?: boolean;
+  hasAssetIdentity?: boolean;
   downloadBytes?: number | null;
   archiveMembers?: string[];
   identity: string;

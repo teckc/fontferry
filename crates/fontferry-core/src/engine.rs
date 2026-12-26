@@ -162,11 +162,9 @@ impl FontEngine {
             })
             .transpose();
         let (candidate_id, package_issue) = match candidate {
-            // The public release page lacks GitHub asset IDs. Only manual
-            // installation may use it, after the user confirms the files.
             Ok(candidate) => (
                 candidate
-                    .filter(|item| !item.via_release_page)
+                    .filter(|item| item.has_asset_identity)
                     .map(|item| item.identity),
                 None,
             ),
@@ -437,10 +435,11 @@ impl FontEngine {
         {
             return Ok(None);
         }
-        let expected = status
-            .candidate_id
-            .as_deref()
-            .ok_or(FontFerryError::CandidateChanged)?;
+        let Some(expected) = status.candidate_id.as_deref() else {
+            self.record_deferred(font_id, "发布页未提供全部附件的 SHA-256")
+                .await?;
+            return Ok(None);
+        };
         let variants = update_variants(self.font(font_id)?, Some(&current));
         match self
             .install_inner(
@@ -459,6 +458,10 @@ impl FontEngine {
                 Some(error) => Err(FontFerryError::RecoveryRequired(error)),
                 None => Ok(Some(value.installed)),
             },
+            Err(FontFerryError::RateLimited(reason)) => {
+                self.record_deferred(font_id, &reason).await?;
+                Ok(None)
+            }
             Err(error) => {
                 let recovery = self.installer.recover(self.state.as_ref()).await;
                 let message = match recovery {
@@ -598,6 +601,15 @@ impl FontEngine {
         self.catalog
             .get(font_id)
             .ok_or_else(|| FontFerryError::UnknownFont(font_id.to_owned()))
+    }
+
+    pub async fn record_deferred(&self, font_id: &str, reason: &str) -> Result<()> {
+        self.activity(
+            Some(font_id.to_owned()),
+            ActivityLevel::Info,
+            format!("{reason}；已推迟至下次检查。"),
+        )
+        .await
     }
 
     pub async fn record_failure(&self, font_id: &str, message: &str) -> Result<()> {
@@ -764,7 +776,8 @@ mod tests {
         }
     }
 
-    struct PageReleases;
+    #[derive(Default)]
+    struct PageReleases(Mutex<Option<String>>);
 
     #[async_trait]
     impl ReleaseSource for PageReleases {
@@ -776,6 +789,7 @@ mod tests {
             let mut releases = StaticReleases.releases(font, provider).await?;
             releases[0].assets[0].id = None;
             releases[0].assets[0].size = 0;
+            releases[0].assets[0].digest = self.0.lock().await.clone();
             Ok(releases)
         }
     }
@@ -1038,7 +1052,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn page_preview_does_not_authorize_background_install()
+    async fn page_update_waits_for_a_digest_and_rechecks_it_before_installing()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let staging = tempfile::tempdir()?;
         let mut definition = font(DeliveryPolicy::AutoInstall)?;
@@ -1052,15 +1066,28 @@ mod tests {
             web_only: false,
             archive_members: Vec::new(),
         });
+        let pages = Arc::new(PageReleases::default());
+        let state = Arc::new(FailingState::default());
+        state
+            .save_installed(&InstalledFont {
+                font_id: "test-font".into(),
+                version: "1.0.0".into(),
+                variant_ids: vec!["regular".into()],
+                installed_at: OffsetDateTime::UNIX_EPOCH,
+                owned_files: Vec::new(),
+                previous: None,
+                manual_version: None,
+            })
+            .await?;
         let engine = FontEngine::new(
             vec![definition],
-            Arc::new(PageReleases),
+            pages.clone(),
             Arc::new(EmptyArtifact),
             Arc::new(PreparedArtifact),
             Arc::new(TrackingInstaller {
                 uninstall_count: Arc::new(AtomicUsize::new(0)),
             }),
-            Arc::new(FailingState::default()),
+            state.clone(),
             staging.path().to_path_buf(),
         );
         let preview = engine
@@ -1073,6 +1100,39 @@ mod tests {
         assert!(status.package_issue.is_none());
         assert_eq!(status.available_version.as_deref(), Some("2.0.0"));
         assert!(status.candidate_id.is_none());
+        assert!(status.update_available);
+        engine.set_automatic("test-font", true).await?;
+        assert!(engine.update_installed(&status).await?.is_none());
+        assert!(
+            state
+                .activities
+                .lock()
+                .await
+                .iter()
+                .any(|a| a.message.contains("已推迟"))
+        );
+        *pages.0.lock().await = Some("sha256:broken".into());
+        assert!(engine.check_font("test-font").await?.candidate_id.is_none());
+        *pages.0.lock().await = Some(format!("sha256:{}", "a".repeat(64)));
+        let pending = engine.check_font("test-font").await?;
+        assert!(pending.candidate_id.is_some());
+        *pages.0.lock().await = Some(format!("sha256:{}", "b".repeat(64)));
+        assert!(engine.update_installed(&pending).await.is_err());
+        assert_eq!(
+            state
+                .get_installed("test-font")
+                .await?
+                .ok_or("lost original")?
+                .version,
+            "1.0.0"
+        );
+        let fresh = engine.check_font("test-font").await?;
+        let installed = engine
+            .update_installed(&fresh)
+            .await?
+            .ok_or("not updated")?;
+        assert_eq!(installed.version, "2.0.0");
+        assert_eq!(engine.update_mode("test-font").await?, "automatic");
         Ok(())
     }
 

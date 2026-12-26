@@ -85,7 +85,7 @@ impl From<FontFerryError> for InstallFailure {
         let kind = match error {
             FontFerryError::CandidateChanged => "candidateChanged",
             FontFerryError::RecoveryRequired(_) => "recovery",
-            FontFerryError::Network(_) => "network",
+            FontFerryError::Network(_) | FontFerryError::RateLimited(_) => "network",
             _ => "other",
         };
         Self {

@@ -95,6 +95,11 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
                 }
                 let status = match state.engine.check_font(&font.id).await {
                     Ok(status) => status,
+                    Err(FontFerryError::RateLimited(reason)) => {
+                        state.engine.record_deferred(&font.id, &reason).await?;
+                        println!("{}: check deferred ({reason})", font.id);
+                        continue;
+                    }
                     Err(error) => {
                         failures += 1;
                         eprintln!("{}: {error}", font.id);
@@ -116,7 +121,6 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
                 }
                 if managed
                     && status.delivery_policy == DeliveryPolicy::AutoInstall
-                    && status.candidate_id.is_some()
                     && state.engine.update_mode(&font.id).await? == "automatic"
                 {
                     match state.engine.update_installed(&status).await {

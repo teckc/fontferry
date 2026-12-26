@@ -218,12 +218,17 @@ async fn download_attempt(
         .await
         .map_err(|error| AttemptError::Fatal(FontFerryError::State(error.to_string())))?;
     let actual = hex::encode(hash.finalize());
-    if let Some(expected) = expected_digest.and_then(normalize_sha256)
-        && !actual.eq_ignore_ascii_case(expected)
-    {
-        return Err(AttemptError::Fatal(FontFerryError::DownloadRejected(
-            format!("SHA-256 mismatch for '{filename}'"),
-        )));
+    if let Some(digest) = expected_digest {
+        let expected = fontferry_core::sha256_digest(digest).ok_or_else(|| {
+            AttemptError::Fatal(FontFerryError::DownloadRejected(format!(
+                "invalid SHA-256 for '{filename}'"
+            )))
+        })?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(AttemptError::Fatal(FontFerryError::DownloadRejected(
+                format!("SHA-256 mismatch for '{filename}'"),
+            )));
+        }
     }
     tokio::fs::rename(&partial, &completed)
         .await
@@ -258,12 +263,6 @@ fn friendly_download_error(error: &reqwest::Error) -> FontFerryError {
     FontFerryError::Network(message.into())
 }
 
-fn normalize_sha256(value: &str) -> Option<&str> {
-    value
-        .strip_prefix("sha256:")
-        .or_else(|| (value.len() == 64).then_some(value))
-}
-
 fn safe_filename(value: &str) -> String {
     value
         .chars()
@@ -292,6 +291,41 @@ mod tests {
     fn filename_removes_path_and_shell_characters() {
         assert_eq!(safe_filename("../../evil font.zip"), ".._.._evil_font.zip");
         assert_eq!(safe_filename("font;$x.zip"), "font__x.zip");
+    }
+
+    #[tokio::test]
+    async fn downloaded_file_must_match_published_digest()
+    -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = Url::parse(&format!("http://{}/font.zip", listener.local_addr()?))?;
+        let server = thread::spawn(move || -> std::io::Result<()> {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept()?;
+                let mut request = [0_u8; 1024];
+                let _ = socket.read(&mut request)?;
+                socket.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+                )?;
+            }
+            Ok(())
+        });
+        let client = Client::builder().no_proxy().build()?;
+        let directory = tempfile::tempdir()?;
+        let path = directory.path();
+        let wrong = format!("sha256:{}", "0".repeat(64));
+        assert!(matches!(
+            download_with_retries(&client, &url, "font.zip", Some(&wrong), path).await,
+            Err(FontFerryError::DownloadRejected(_))
+        ));
+        assert!(!path.join("font.zip").exists());
+        assert!(!path.join("font.zip.part").exists());
+        let digest = format!("sha256:{}", hex::encode(Sha256::digest(b"abc")));
+        let file = download_with_retries(&client, &url, "font.zip", Some(&digest), path).await?;
+        assert_eq!(tokio::fs::read(file).await?, b"abc");
+        server
+            .join()
+            .map_err(|_| std::io::Error::other("server panicked"))??;
+        Ok(())
     }
 
     #[tokio::test]

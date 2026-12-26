@@ -28,6 +28,13 @@ pub struct ReleaseAsset {
     pub digest: Option<String>,
 }
 
+/// Accept the GitHub digest format or a bare SHA-256 from a direct source.
+#[must_use]
+pub fn sha256_digest(value: &str) -> Option<&str> {
+    let hex = value.strip_prefix("sha256:").unwrap_or(value);
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
+}
+
 #[must_use]
 pub fn select_latest<'a>(
     releases: &'a [Release],

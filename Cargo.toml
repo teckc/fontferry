@@ -14,7 +14,7 @@ tauri-plugin-opener = { path = "third-party/tauri-plugin-opener" }
 tauri-plugin-single-instance = { path = "third-party/tauri-plugin-single-instance" }
 
 [workspace.package]
-version = "0.2.0-rc.2"
+version = "0.2.0-rc.3"
 edition = "2024"
 rust-version = "1.97.1"
 authors = ["teckc"]
@@ -28,8 +28,8 @@ base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 ed25519-dalek = { version = "3", features = ["pkcs8"] }
-fontferry-core = { version = "=0.2.0-rc.2", path = "crates/fontferry-core" }
-fontferry-platform = { version = "=0.2.0-rc.2", path = "crates/fontferry-platform" }
+fontferry-core = { version = "=0.2.0-rc.3", path = "crates/fontferry-core" }
+fontferry-platform = { version = "=0.2.0-rc.3", path = "crates/fontferry-platform" }
 futures-util = "0.3"
 flate2 = "1"
 fs2 = "0.4"

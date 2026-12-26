@@ -100,10 +100,11 @@ fn parse_assets(html: &str, repo: &str, tag: &str) -> Result<Vec<ReleaseAsset>> 
 pub(super) fn limited(response: &Response) -> bool {
     response.status() == StatusCode::TOO_MANY_REQUESTS
         || (response.status() == StatusCode::FORBIDDEN
-            && response
-                .headers()
-                .get("x-ratelimit-remaining")
-                .is_some_and(|h| h == "0"))
+            && (response.headers().contains_key("retry-after")
+                || response
+                    .headers()
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|h| h == "0")))
 }
 
 impl HttpClient {
@@ -185,7 +186,7 @@ impl HttpClient {
             || policy.maximum_version.is_some()
             || policy.updates_through.is_some()
         {
-            return Err(FontFerryError::Network(reason));
+            return Err(FontFerryError::RateLimited(reason));
         }
         self.page_release(repo, preview, requested)
             .await
