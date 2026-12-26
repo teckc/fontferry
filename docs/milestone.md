@@ -1,5 +1,23 @@
 # FontFerry 版本交付单
 
+## 0.2.0-rc.1 日常维护候选版
+
+**未发布。** 公开测试版仍为 alpha.8。候选包来自 [Candidate](https://github.com/teckc/fontferry/actions/workflows/candidate.yml?query=branch%3Afeature%2Fdaily-use)，与同一提交的 [CI](https://github.com/teckc/fontferry/actions/workflows/ci.yml?query=branch%3Afeature%2Fdaily-use) 配套检查。每次构建以提交号区分。
+
+- 17 个可安装来源和 2 个仅提醒来源。默认包使用真实字体渲染的[离线字样索引](../ui/src/specimens/specimens.tsv)。不在后台预取字体。
+- 概览提供常用字体、更新方式、版本与恢复入口。字体清单按本机目录核对版本和变体，不能导入任意 URL、安装权限或文件路径。
+- 开启每日检查不代表允许安装。逐字体授权；定义变化暂停自动安装，恢复上一版前持久暂停。旧目录项缺失时仍能使用本机账本和快照。
+- 后台只检查已管理或有记录的字体。16 个正式版 GitHub 源按作者的 Latest 选择，朱雀仿宋按预发布规则选择。确认时复查标签和制品，不靠未验证的缓存继续。
+
+| 范围 | 验收入口 |
+|---|---|
+| 桌面 UI | [真实目录、失败重试、授权与换机](../ui/e2e/daily-use.spec.ts)，以及现有安装与更新反馈用例 |
+| Windows | [安装与计划任务](../scripts/windows-installer-smoke.ps1)、[标准用户安装、代理重试、冲突和上版升级](../scripts/windows-font-flow.mjs) |
+| macOS、Linux | [Fira Code 6.1 → 6.2 → 恢复 → 移除](../crates/fontferry-platform/examples/native_fonts.rs)，另一个进程检查系统可见性 |
+| 包与系统调度 | [候选构建](../.github/workflows/candidate.yml)：DMG、NSIS、Debian 包、RPM 元数据、AppImage、各平台任务启停 |
+
+**边界**：候选流程没有独立发布目录、正式平台证书、公证或 updater 签名。Windows 安装路径迁移不等于所有旧进程都已停用。卸载或移动应用前需要先关闭每日检查。宿主机自动化不能替代真实桌面应用选字、不同发行版安装、冷启动及跨版本自更新演练。发布决定另行作出。
+
 ## v0.2.0-alpha.8 字体包选择
 
 已发布测试版。三平台构建和 updater 签名通过。Windows 标准用户实包验证了 Maple Mono 非默认包、霞鹜文楷 Mono 三字重及保留受管字体的升级。

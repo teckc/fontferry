@@ -47,8 +47,8 @@ cargo xtask sign-catalog catalog/builtin/catalog.json catalog.json.sig
 
 ## 平台签名边界
 
-- Windows alpha/beta 可以明确标注为未签名，但会触发 SmartScreen 警告；稳定版应配置代码签名证书。
-- macOS 仓库外分发的稳定版应使用 Developer ID 签名并完成公证。
+- 独立分发可明确标注未签名；Windows 候选无 Authenticode，macOS 候选仅使用本地 ad hoc 签名，未进行 Developer ID 签名与公证。两者均可能遇到系统信任提示或拦截。
+- [候选工作流](../.github/workflows/candidate.yml)不读取发布密钥，不打标签，不生成更新清单，也不会发布 Release。构建和验收通过不代表已发布。
 - updater Ed25519 签名不能替代 Windows Authenticode 或 macOS Developer ID。
 - deb/rpm 由 apt/dnf 更新，应用内 updater 只处理 AppImage。
 
