@@ -73,6 +73,22 @@ fn visible() -> std::io::Result<bool> {
     Ok(String::from_utf8_lossy(&output.stdout).contains("Fira Code"))
 }
 
+fn assert_visible(expected: bool) -> std::io::Result<()> {
+    // Font services propagate asynchronously. Check from a fresh process each time.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let found = visible()?;
+        if found == expected {
+            return Ok(());
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Fira Code: expected visibility {expected}, got {found}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(
@@ -118,7 +134,7 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     };
     let first = engine.install(request).await?;
     assert_eq!(first.owned_files.len(), 5);
-    assert!(visible()?);
+    assert_visible(true)?;
     let update = engine.check_font(id).await?;
     assert!(update.update_available);
     assert!(engine.update_installed(&update).await?.is_none());
@@ -128,15 +144,15 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         .await?
         .ok_or("automatic update skipped")?;
     assert_eq!(second.version, "6.2");
-    assert!(visible()?);
+    assert_visible(true)?;
     let restored = engine.rollback(id).await?;
     assert_eq!(first.owned_files, restored.owned_files);
     assert_eq!(restored.version, "6.1");
-    assert!(visible()?);
+    assert_visible(true)?;
     assert_eq!(engine.update_mode(id).await?, "paused");
     assert!(engine.update_installed(&update).await?.is_none());
     engine.uninstall(id).await?;
-    assert!(!visible()?);
+    assert_visible(false)?;
     assert!(state.list_installed().await?.is_empty());
     assert!(
         first

@@ -148,8 +148,7 @@ mod platform {
 <plist version="1.0"><dict>
 <key>Label</key><string>{LABEL}</string>
 <key>ProgramArguments</key><array><string>{executable}</string><string>update</string><string>--eligible</string><string>--headless</string></array>
-<key>StartCalendarInterval</key><dict><key>Hour</key><integer>9</integer></dict>
-<key>RunAtLoad</key><true/>
+<key>StartCalendarInterval</key><dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
 </dict></plist>
 "#
         );

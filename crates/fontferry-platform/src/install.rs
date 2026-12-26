@@ -264,12 +264,17 @@ impl PlatformFontInstaller {
         for path in &added {
             self.system.copy(&sources[path], path)?;
         }
-        self.system.register(&added)?;
         let removed: Vec<_> = old_files
             .iter()
             .filter(|p| !operation.target.contains_key(*p))
             .cloned()
             .collect();
+        // CoreText won't activate a replacement with the same PostScript name.
+        // Keep old files until commit, but release their registration first.
+        #[cfg(target_os = "macos")]
+        self.system.unregister(&removed)?;
+        self.system.register(&added)?;
+        #[cfg(not(target_os = "macos"))]
         self.system.unregister(&removed)?;
         self.system.refresh()?;
         Ok(InstallOutcome {
@@ -856,7 +861,13 @@ mod platform {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 mod platform {
+    use objc2_core_foundation::{CFRetained, CFURL};
+    use objc2_core_text::{
+        CTFontManagerGetScopeForURL, CTFontManagerRegisterFontsForURL, CTFontManagerScope as Scope,
+        CTFontManagerUnregisterFontsForURL,
+    };
     use std::{env, path::PathBuf};
 
     use fontferry_core::{FontFerryError, Result};
@@ -867,16 +878,55 @@ mod platform {
         Ok(PathBuf::from(home).join("Library").join("Fonts"))
     }
 
-    pub fn register(_paths: &[PathBuf]) -> Result<()> {
+    fn change_registration(paths: &[PathBuf], enable: bool) -> Result<()> {
+        for path in paths {
+            let url = CFURL::from_file_path(path).ok_or_else(|| {
+                FontFerryError::Platform(format!("Invalid font URL: {}", path.display()))
+            })?;
+            // The directory watcher may already have applied this exact operation.
+            // Only accept a matching registration for this URL, not a matching family.
+            let desired = if enable {
+                Scope::Persistent
+            } else {
+                Scope::None
+            };
+            // SAFETY: url is retained across each synchronous call. CoreText writes
+            // an owned CFError to the initially null out-parameter on failure.
+            let current = unsafe { CTFontManagerGetScopeForURL(&url) };
+            if current == desired {
+                continue;
+            }
+            let mut error = std::ptr::null_mut();
+            let changed = unsafe {
+                if enable {
+                    CTFontManagerRegisterFontsForURL(&url, desired, &mut error)
+                } else {
+                    CTFontManagerUnregisterFontsForURL(&url, current, &mut error)
+                }
+            };
+            let error =
+                std::ptr::NonNull::new(error).map(|ptr| unsafe { CFRetained::from_raw(ptr) });
+            if !changed && unsafe { CTFontManagerGetScopeForURL(&url) } != desired {
+                let action = if enable { "register" } else { "unregister" };
+                return Err(FontFerryError::Platform(format!(
+                    "CoreText could not {action} {}: {error:?}",
+                    path.display()
+                )));
+            }
+        }
         Ok(())
     }
 
-    pub fn unregister(_paths: &[PathBuf]) -> Result<()> {
-        Ok(())
+    pub fn register(paths: &[PathBuf]) -> Result<()> {
+        change_registration(paths, true)
+    }
+
+    pub fn unregister(paths: &[PathBuf]) -> Result<()> {
+        change_registration(paths, false)
     }
 
     pub fn refresh() -> Result<()> {
-        // CoreText observes changes in ~/Library/Fonts. A restart recommendation is surfaced.
+        // CoreText posts registration changes to other processes.
         Ok(())
     }
 }
