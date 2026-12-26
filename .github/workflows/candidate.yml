@@ -66,7 +66,12 @@ jobs:
           ditto "$image/FontFerry.app" "$app"
           codesign --verify --deep --strict "$app"
           lipo "$app/Contents/MacOS/fontferry" -verify_arch arm64 x86_64
-          "$app/Contents/MacOS/fontferry" doctor
+          binary="$app/Contents/MacOS/fontferry"
+          "$binary" doctor
+          "$binary" schedule --enable
+          launchctl print "gui/$(id -u)/io.github.teckc.fontferry.update" | grep -F -- '--eligible'
+          "$binary" schedule --disable
+          test ! -f "$HOME/Library/LaunchAgents/io.github.teckc.fontferry.update.plist"
       - name: Verify Linux packages and run extracted Debian binary
         if: runner.os == 'Linux'
         run: |
@@ -74,7 +79,16 @@ jobs:
           rpm -qp "$bundles"/rpm/*.rpm
           test -s "$bundles"/appimage/*.AppImage
           dpkg-deb -x "$bundles"/deb/*.deb "$RUNNER_TEMP/deb"
-          "$RUNNER_TEMP/deb/usr/bin/fontferry" doctor
+          binary="$RUNNER_TEMP/deb/usr/bin/fontferry"
+          "$binary" doctor
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          "$binary" schedule --enable
+          systemctl --user is-active fontferry-update.timer
+          systemctl --user start fontferry-update.service
+          "$binary" schedule --disable
+          test "$(systemctl --user is-enabled fontferry-update.timer)" = disabled
       - name: Upload bundles
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -86,6 +100,7 @@ jobs:
   windows-smoke:
     name: Windows installer smoke test
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5.0.0

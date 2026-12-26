@@ -310,6 +310,15 @@ async function firstInstallCases(port) {
   assert.equal(await evaluate("document.querySelector('[role=dialog]').innerText.includes('MapleMono-NF-CN.zip')"), false);
   await click("确认安装", drawer);
   await shown("安装完成", drawer);
+  const grant = "document.querySelector('[role=dialog] .switch-row input')";
+  assert.equal(await evaluate(grant + ".checked"), false);
+  await evaluate(grant + ".click()");
+  await shown("已允许自动安装此字体的更新", drawer);
+  assert.equal(await evaluate(grant + ".checked"), true);
+  await evaluate(grant + ".click()");
+  await shown("已改为手动确认", drawer);
+  assert.equal(await evaluate(grant + ".checked"), false);
+  console.log("PASS: only explicit consent changes the per-font update policy");
   console.log("PASS A03: real installer honored the non-default Maple Mono TTF variant");
 
   await evaluate("document.querySelector('button[aria-label=关闭]').click()");

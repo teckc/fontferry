@@ -59,6 +59,15 @@ $expectedBinary = (Get-FileHash -LiteralPath $programs[0].FullName).Hash
 
 Invoke-SmokeProcess $installer '/S'
 Assert-Candidate $default
+$program = Join-Path $default fontferry.exe
+Invoke-SmokeProcess $program 'schedule --enable'
+$task = Get-ScheduledTask -TaskPath '\FontFerry\' -TaskName UserDailyUpdate -ErrorAction Stop
+if ($task.Actions.Arguments -ne 'update --eligible --headless') { throw 'Wrong scheduled command' }
+Invoke-SmokeProcess $program 'schedule --disable'
+if (Get-ScheduledTask -TaskPath '\FontFerry\' -TaskName UserDailyUpdate -ErrorAction SilentlyContinue) {
+    throw 'Daily task remains after disable'
+}
+Write-Host 'PASS: Task Scheduler activation and removal'
 $app = Start-Process -FilePath (Join-Path $default fontferry.exe) -PassThru
 try {
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
