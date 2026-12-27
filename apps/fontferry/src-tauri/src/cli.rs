@@ -30,7 +30,7 @@ pub(super) struct CheckArgs {
 
 #[derive(Debug, Args)]
 pub(super) struct UpdateArgs {
-    #[arg(long)]
+    #[arg(long, required = true)]
     eligible: bool,
     #[arg(long)]
     headless: bool,
@@ -89,9 +89,6 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
             }
         }
         CliCommand::Update(arguments) => {
-            if !arguments.eligible {
-                anyhow::bail!("update requires --eligible");
-            }
             let installed_by_id: std::collections::HashMap<_, _> = state
                 .state
                 .list_installed()
@@ -215,4 +212,25 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mutations_require_explicit_cli_intent() {
+        for args in [
+            vec!["schedule"],
+            vec!["schedule", "--enable", "--disable"],
+            vec!["update"],
+            vec!["update", "--headless"],
+        ] {
+            assert!(Cli::try_parse_from(std::iter::once("fontferry").chain(args)).is_err());
+        }
+        for flag in ["--enable", "--disable"] {
+            assert!(Cli::try_parse_from(["fontferry", "schedule", flag]).is_ok());
+        }
+        assert!(Cli::try_parse_from(["fontferry", "update", "--eligible", "--headless"]).is_ok());
+    }
 }
