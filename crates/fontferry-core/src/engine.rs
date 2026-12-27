@@ -317,6 +317,8 @@ impl FontEngine {
             .artifact_provider
             .as_ref()
             .ok_or(FontFerryError::ReminderOnly)?;
+        crate::filesystem::require_directory(&self.staging_root)
+            .map_err(|error| FontFerryError::State(error.to_string()))?;
         let staging = TempDir::new_in(&self.staging_root)
             .map_err(|error| FontFerryError::State(error.to_string()))?;
         progress(InstallStage::Download);

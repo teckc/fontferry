@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, existsSync, lstatSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -14,13 +14,17 @@ export function updaterManifest(root, repository, tag, now = new Date()) {
   }
   const platforms = {};
   function visit(dir) {
+    if (!lstatSync(dir).isDirectory()) throw new Error('Expected ordinary artifact directory');
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const file = join(dir, entry.name);
+      if (entry.isSymbolicLink()) throw new Error('Links are not release artifacts');
       if (entry.isDirectory()) { visit(file); continue; }
       if (!file.endsWith('.sig')) continue;
       const artifact = file.slice(0, -4);
       if (!existsSync(artifact)) throw new Error(`Missing signed artifact: ${artifact}`);
+      if (!entry.isFile() || !lstatSync(artifact).isFile()) throw new Error('Expected regular artifact and signature');
       const name = basename(artifact);
+      if (/[\x00-\x1f\x7f\\]/.test(name)) throw new Error('Invalid artifact name');
       const keys = updaterTargets(name);
       if (!keys.length) continue;
       const signature = readFileSync(file, 'utf8').trim();
@@ -39,5 +43,14 @@ export function updaterManifest(root, repository, tag, now = new Date()) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [root, repository, tag] = process.argv.slice(2);
-  writeFileSync(join(root, 'latest.json'), JSON.stringify(updaterManifest(root, repository, tag), null, 2) + '\n');
+  const manifest = updaterManifest(root, repository, tag);
+  const output = join(root, 'latest.json');
+  const temporary = join(root, `.latest-${process.pid}.tmp`);
+  writeFileSync(temporary, JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx', flush: true });
+  try {
+    renameSync(temporary, output);
+  } catch (error) {
+    unlinkSync(temporary);
+    throw error;
+  }
 }

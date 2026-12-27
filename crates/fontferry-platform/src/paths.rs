@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use directories::ProjectDirs;
 use fontferry_core::{FontFerryError, Result};
@@ -32,7 +32,7 @@ impl AppPaths {
             &paths.staging,
             &paths.backups,
         ] {
-            fs::create_dir_all(directory)
+            fontferry_core::filesystem::create_directories(directory)
                 .map_err(|error| FontFerryError::State(error.to_string()))?;
         }
         Ok(paths)

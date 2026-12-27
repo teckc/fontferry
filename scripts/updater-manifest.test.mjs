@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { updaterManifest } from './updater-manifest.mjs';
@@ -31,4 +31,12 @@ test('empty signature fails closed', t => {
 test('duplicate platform fails closed', t => {
   const dir = fixture(t); writeFileSync(join(dir, 'extra_setup.exe'), ''); writeFileSync(join(dir, 'extra_setup.exe.sig'), 'sig');
   assert.throws(() => updaterManifest(dir, 'teckc/fontferry', 'v0.2.0'), /Duplicate/);
+});
+
+test('signature cannot stand in for a regular installer', t => {
+  const dir = fixture(t);
+  const installer = join(dir, 'FontFerry_setup.exe');
+  rmSync(installer);
+  mkdirSync(installer);
+  assert.throws(() => updaterManifest(dir, 'teckc/fontferry', 'v0.2.0'), /regular artifact/);
 });

@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -9,7 +9,7 @@ use crate::AppPaths;
 use async_trait::async_trait;
 use fontferry_core::{
     FontDefinition, FontFerryError, FontInstaller, InstallOutcome, InstalledFont, PreparedFont,
-    Result, RollbackSnapshot, StateRepository,
+    Result, RollbackSnapshot, StateRepository, filesystem,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -165,6 +165,7 @@ impl PlatformFontInstaller {
         previous: &InstalledFont,
         hashes: &BTreeMap<PathBuf, String>,
     ) -> Result<RollbackSnapshot> {
+        filesystem::require_directory(&self.paths.backups).map_err(platform_error)?;
         let directory = self.paths.backups.join(Uuid::new_v4().to_string());
         fs::create_dir(&directory).map_err(platform_error)?;
         for (source, hash) in hashes {
@@ -179,7 +180,8 @@ impl PlatformFontInstaller {
                 ));
             }
         }
-        let mut manifest = File::create(directory.join("manifest.json")).map_err(platform_error)?;
+        let mut manifest =
+            File::create_new(directory.join("manifest.json")).map_err(platform_error)?;
         serde_json::to_writer(&mut manifest, &hashes)
             .map_err(|e| FontFerryError::State(e.to_string()))?;
         manifest.sync_all().map_err(platform_error)?;
@@ -190,6 +192,21 @@ impl PlatformFontInstaller {
         })
     }
 
+    fn write_journal(&self, operation: &Operation) -> Result<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(&self.paths.data).map_err(platform_error)?;
+        serde_json::to_writer(&mut temp, operation)
+            .map_err(|e| FontFerryError::State(e.to_string()))?;
+        if temp.as_file().metadata().map_err(platform_error)?.len() > RECORD_LIMIT {
+            return Err(FontFerryError::State(
+                "recovery record exceeds limit".into(),
+            ));
+        }
+        temp.as_file().sync_all().map_err(platform_error)?;
+        temp.persist_noclobber(self.journal())
+            .map_err(|e| platform_error(e.error))?;
+        Ok(())
+    }
+
     fn begin(
         &self,
         font_id: &str,
@@ -197,7 +214,10 @@ impl PlatformFontInstaller {
         prepared: &[PreparedFont],
         old: Option<&InstalledFont>,
     ) -> Result<InstallOutcome> {
-        if self.journal().exists() {
+        if filesystem::plain_metadata(&self.journal())
+            .map_err(platform_error)?
+            .is_some()
+        {
             return Err(FontFerryError::State(
                 "unfinished font operation; preserve recovery data and resolve it before retrying"
                     .into(),
@@ -205,7 +225,7 @@ impl PlatformFontInstaller {
         }
         self.system.check_ready()?;
         let directory = self.system.directory()?;
-        fs::create_dir_all(&directory).map_err(platform_error)?;
+        filesystem::create_directories(&directory).map_err(platform_error)?;
         // Read each managed file once before any mutation. A path alone
         // does not prove ownership if another program has replaced its bytes.
         let old_hashes = old
@@ -257,15 +277,7 @@ impl PlatformFontInstaller {
             target,
         };
         self.validate_operation(&operation)?;
-        let mut journal = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(self.journal())
-            .map_err(platform_error)?;
-        serde_json::to_writer(&mut journal, &operation)
-            .map_err(|e| FontFerryError::State(e.to_string()))?;
-        journal.flush().map_err(platform_error)?;
-        journal.sync_all().map_err(platform_error)?;
+        self.write_journal(&operation)?;
         // No old file is removed before the state commit. Any failure leaves the journal recoverable.
         let added: Vec<_> = operation
             .target
@@ -305,7 +317,7 @@ impl PlatformFontInstaller {
             )
         };
         let directory = self.system.directory()?;
-        if operation.font_id.is_empty()
+        if !fontferry_core::valid_font_id(&operation.font_id)
             || operation.version.is_some() == operation.target.is_empty()
             || operation.old.is_some() != operation.backup.is_some()
             || operation
@@ -330,13 +342,11 @@ impl PlatformFontInstaller {
                     .any(|c| matches!(c, std::path::Component::ParentDir))
                 || hash.len() != 64
                 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-                || !path.file_name().is_some_and(|name| {
-                    name.to_string_lossy()
-                        .starts_with(&format!("{}-", operation.font_id))
-                })
+                || !crate::font::is_font_path(path)
             {
                 return Err(invalid());
             }
+            check_owned_name(&operation.font_id, path, hash)?;
         }
         for (path, hash) in &operation.target {
             if operation
@@ -378,20 +388,69 @@ impl PlatformFontInstaller {
             {
                 return Err(invalid());
             }
-            let mut current = self.paths.backups.clone();
-            for part in relative.components() {
-                current.push(part);
-                match fs::symlink_metadata(&current) {
-                    Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() => {
-                        return Err(invalid());
-                    }
-                    Ok(_) => (),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-                    Err(error) => return Err(platform_error(error)),
-                }
+            if filesystem::plain_metadata(&snapshot.backup_directory)
+                .map_err(platform_error)?
+                .is_some_and(|meta| !meta.is_dir())
+            {
+                return Err(invalid());
             }
         }
         Ok(())
+    }
+
+    fn discard_snapshot(
+        &self,
+        snapshot: &RollbackSnapshot,
+        font_id: &str,
+        expected: Option<&BTreeMap<PathBuf, String>>,
+    ) -> Result<()> {
+        let directory = &snapshot.backup_directory;
+        let manifest = directory.join("manifest.json");
+        if filesystem::plain_metadata(directory)
+            .map_err(platform_error)?
+            .is_none()
+        {
+            return Ok(());
+        }
+        let hashes = read_manifest(&manifest)?;
+        if hashes.is_empty() || expected.is_some_and(|value| value != &hashes) {
+            return Err(FontFerryError::State("unexpected backup manifest".into()));
+        }
+        let system = self.system.directory()?;
+        let mut obsolete = Vec::new();
+        for (path, digest) in &hashes {
+            if path.parent() != Some(system.as_path())
+                || !crate::font::is_font_path(path)
+                || digest.len() != 64
+            {
+                return Err(FontFerryError::State("unexpected backup path".into()));
+            }
+            check_owned_name(font_id, path, digest)?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| FontFerryError::State("invalid backup filename".into()))?;
+            let file = directory.join(name);
+            if verify_existing(&file, digest)? {
+                obsolete.push((file, digest));
+            }
+        }
+        if read_manifest(&manifest)? != hashes {
+            return Err(FontFerryError::State(
+                "backup manifest changed during cleanup".into(),
+            ));
+        }
+        for (file, digest) in obsolete {
+            if verify_existing(&file, digest)? {
+                fs::remove_file(&file).map_err(platform_error)?;
+            }
+        }
+        fs::remove_file(manifest).map_err(platform_error)?;
+        // A user-added file is not part of the snapshot and must survive cleanup.
+        match fs::remove_dir(directory) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
+            Err(e) => Err(platform_error(e)),
+        }
     }
 
     fn resolve_committed(&self, operation: &Operation) -> Result<()> {
@@ -423,13 +482,20 @@ impl PlatformFontInstaller {
             }
         }
         self.system.refresh()?;
-        if let Some(previous) = operation.old.as_ref().and_then(|old| old.previous.as_ref()) {
-            remove_directory(&previous.backup_directory)?;
-        }
-        if operation.version.is_none()
-            && let Some(backup) = &operation.backup
+        // A damaged retired snapshot is not needed to finish a committed operation.
+        let retired = operation.old.as_ref().and_then(|old| old.previous.as_ref());
+        let uninstalled = operation
+            .backup
+            .as_ref()
+            .filter(|_| operation.version.is_none());
+        for (snapshot, expected) in retired
+            .map(|s| (s, None))
+            .into_iter()
+            .chain(uninstalled.map(|s| (s, Some(&operation.old_hashes))))
         {
-            remove_directory(&backup.backup_directory)?;
+            if let Err(error) = self.discard_snapshot(snapshot, &operation.font_id, expected) {
+                tracing::warn!(?snapshot, %error, "preserved unverified backup");
+            }
         }
         fs::remove_file(self.journal()).map_err(platform_error)
     }
@@ -439,10 +505,13 @@ impl PlatformFontInstaller {
 impl FontInstaller for PlatformFontInstaller {
     async fn recover(&self, state: &dyn StateRepository) -> Result<()> {
         let journal = self.journal();
-        if !journal.exists() {
+        if filesystem::plain_metadata(&journal)
+            .map_err(platform_error)?
+            .is_none()
+        {
             return Ok(());
         }
-        let bytes = fs::read(&journal).map_err(platform_error)?;
+        let bytes = read_record(&self.journal())?;
         let operation: Operation = serde_json::from_slice(&bytes).map_err(|e| {
             FontFerryError::State(format!(
                 "invalid recovery journal; preserve files and restore journal: {e}"
@@ -484,7 +553,7 @@ impl FontInstaller for PlatformFontInstaller {
         font_id: &str,
         installed: Option<&InstalledFont>,
     ) -> Result<()> {
-        let bytes = fs::read(self.journal()).map_err(platform_error)?;
+        let bytes = read_record(&self.journal())?;
         let operation: Operation =
             serde_json::from_slice(&bytes).map_err(|e| FontFerryError::State(e.to_string()))?;
         self.validate_operation(&operation)?;
@@ -537,7 +606,10 @@ impl FontInstaller for PlatformFontInstaller {
         let (this, installed) = (self.clone(), installed.clone());
         tokio::task::spawn_blocking(move || {
             // The definition is irrelevant to uninstall; only a journal and backup are needed.
-            if this.journal().exists() {
+            if filesystem::plain_metadata(&this.journal())
+                .map_err(platform_error)?
+                .is_some()
+            {
                 return Err(FontFerryError::State(
                     "unfinished operation requires recovery".into(),
                 ));
@@ -555,14 +627,7 @@ impl FontInstaller for PlatformFontInstaller {
                 target: BTreeMap::new(),
             };
             this.validate_operation(&operation)?;
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(this.journal())
-                .map_err(platform_error)?;
-            serde_json::to_writer(&mut file, &operation)
-                .map_err(|e| FontFerryError::State(e.to_string()))?;
-            file.sync_all().map_err(platform_error)?;
+            this.write_journal(&operation)?;
             this.system.unregister(&installed.owned_files)?;
             this.system.refresh()
         })
@@ -582,22 +647,20 @@ impl FontInstaller for PlatformFontInstaller {
                 directory.parent() == Some(this.paths.backups.join(&current.font_id).as_path());
             if current.previous.as_ref() != Some(&snapshot)
                 || (!legacy && directory.parent() != Some(this.paths.backups.as_path()))
-                || !fs::symlink_metadata(directory)
-                    .map_err(platform_error)?
-                    .is_dir()
             {
                 return Err(FontFerryError::State("恢复快照与当前字体记录不符".into()));
             }
+            filesystem::require_directory(directory).map_err(platform_error)?;
             let manifest_path = directory.join("manifest.json");
-            let manifest: Option<BTreeMap<PathBuf, String>> =
-                if !legacy || manifest_path.try_exists().map_err(platform_error)? {
-                    Some(
-                        serde_json::from_slice(&fs::read(&manifest_path).map_err(platform_error)?)
-                            .map_err(|e| FontFerryError::State(e.to_string()))?,
-                    )
-                } else {
-                    None
-                }; // Legacy snapshots remain readable; font parsing is still mandatory.
+            let manifest: Option<BTreeMap<PathBuf, String>> = if !legacy
+                || filesystem::plain_metadata(&manifest_path)
+                    .map_err(platform_error)?
+                    .is_some()
+            {
+                Some(read_manifest(&manifest_path)?)
+            } else {
+                None
+            }; // Legacy snapshots remain readable; font parsing is still mandatory.
             if let Some(manifest) = &manifest {
                 if manifest.is_empty() {
                     return Err(FontFerryError::NoRollbackSnapshot);
@@ -691,15 +754,7 @@ fn verify_existing(path: &Path, expected: &str) -> Result<bool> {
 }
 
 fn file_hash(path: &Path) -> Result<String> {
-    if !fs::symlink_metadata(path)
-        .map_err(platform_error)?
-        .is_file()
-    {
-        return Err(FontFerryError::Platform(
-            "font path is not a regular file".into(),
-        ));
-    }
-    let mut file = File::open(path).map_err(platform_error)?;
+    let mut file = filesystem::open_regular(path).map_err(platform_error)?;
     let mut hash = Sha256::new();
     let mut bytes = [0; 64 * 1024];
     loop {
@@ -712,7 +767,7 @@ fn file_hash(path: &Path) -> Result<String> {
     Ok(hex::encode(hash.finalize()))
 }
 fn copy_new(source: &Path, destination: &Path) -> Result<()> {
-    let mut input = File::open(source).map_err(platform_error)?;
+    let mut input = filesystem::open_regular(source).map_err(platform_error)?;
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -721,12 +776,26 @@ fn copy_new(source: &Path, destination: &Path) -> Result<()> {
     std::io::copy(&mut input, &mut output).map_err(platform_error)?;
     output.sync_all().map_err(platform_error)
 }
-fn remove_directory(path: &Path) -> Result<()> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(platform_error(e)),
+const RECORD_LIMIT: u64 = 32 * 1024 * 1024;
+fn read_record(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    filesystem::open_regular(path)
+        .and_then(|f| f.take(RECORD_LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(platform_error)?;
+    if bytes.len() as u64 > RECORD_LIMIT {
+        return Err(FontFerryError::State(
+            "recovery record exceeds limit".into(),
+        ));
     }
+    let invalid = |e: serde_json::Error| {
+        FontFerryError::State(format!("invalid recovery record {}: {e}", path.display()))
+    };
+    // A duplicate path in a hash map must not silently replace the first digest.
+    serde_json::from_slice::<fontferry_core::UniqueObjectKeys>(&bytes).map_err(invalid)?;
+    Ok(bytes)
+}
+fn read_manifest(path: &Path) -> Result<BTreeMap<PathBuf, String>> {
+    serde_json::from_slice(&read_record(path)?).map_err(|e| FontFerryError::State(e.to_string()))
 }
 fn platform_error(error: std::io::Error) -> FontFerryError {
     FontFerryError::Platform(error.to_string())
@@ -1851,6 +1920,53 @@ mod tests {
         ] {
             assert!(check_owned_name("family-name", Path::new(name), &hash).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn retirement_preserves_foreign_files_and_unverifiable_snapshots() -> TestResult {
+        for corrupt in [false, true] {
+            let root = tempfile::tempdir()?;
+            let (installer, _, state) = setup(root.path())?;
+            let font = definition()?;
+            let mut current = None;
+            for version in ["1", "2"] {
+                let source = prepared(root.path(), &format!("{version}.ttf"), version.as_bytes())?;
+                let outcome = installer
+                    .install(&font, version, &[source], current.as_ref())
+                    .await?;
+                current = Some(record(&font, version, outcome));
+                installer.commit(&state, &font.id, current.as_ref()).await?;
+                installer.finish(&state).await?;
+            }
+            let current = current.ok_or("no installation")?;
+            let backup = current.previous.as_ref().ok_or("no snapshot")?;
+            let directory = &backup.backup_directory;
+            let note = directory.join("mine.txt");
+            fs::write(&note, b"keep")?;
+            let manifest = directory.join("manifest.json");
+            let hashes = read_manifest(&manifest)?;
+            let saved = directory.join(
+                hashes
+                    .keys()
+                    .next()
+                    .and_then(|path| path.file_name())
+                    .ok_or("missing file")?,
+            );
+            if corrupt {
+                fs::write(&manifest, br#"{"bad":"one","bad":"two"}"#)?;
+                assert!(read_manifest(&manifest).is_err());
+                assert!(installer.restore(backup, &current).await.is_err());
+                assert!(current.owned_files.iter().all(|path| path.exists()));
+            }
+            installer.uninstall(&current).await?;
+            installer.commit(&state, &font.id, None).await?;
+            installer.finish(&state).await?;
+            assert_eq!(fs::read(note)?, b"keep");
+            assert_eq!(saved.exists(), corrupt);
+            assert_eq!(manifest.exists(), corrupt);
+            assert!(!installer.journal().exists());
+        }
+        Ok(())
     }
 
     #[tokio::test]

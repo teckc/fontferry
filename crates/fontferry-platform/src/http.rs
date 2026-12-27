@@ -500,75 +500,15 @@ impl HttpClient {
     }
 }
 
+use fontferry_core::network::public_address;
 pub fn validate_public_https(url: &Url) -> Result<()> {
-    if url.scheme() != "https" {
-        return Err(FontFerryError::DownloadRejected(
-            "only HTTPS URLs are allowed".into(),
-        ));
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(FontFerryError::DownloadRejected(
-            "URL credentials are not allowed".into(),
-        ));
-    }
+    fontferry_core::network::validate_public_https(url)?;
     if url.host_str().is_some_and(trusted_host) && !trusted_route(url) {
         return Err(FontFerryError::DownloadRejected(
             "trusted service requires HTTPS port 443".into(),
         ));
     }
-    match url.host() {
-        Some(url::Host::Ipv4(ip)) if !public_address(IpAddr::V4(ip)) => {
-            return Err(FontFerryError::DownloadRejected(
-                "non-public address".into(),
-            ));
-        }
-        Some(url::Host::Ipv6(ip)) if !public_address(IpAddr::V6(ip)) => {
-            return Err(FontFerryError::DownloadRejected(
-                "non-public address".into(),
-            ));
-        }
-        Some(url::Host::Domain(host))
-            if host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
-                || host.trim_end_matches('.').ends_with(".local") =>
-        {
-            return Err(FontFerryError::DownloadRejected("local hostname".into()));
-        }
-        None => return Err(FontFerryError::DownloadRejected("URL has no host".into())),
-        _ => {}
-    }
     Ok(())
-}
-
-fn public_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => {
-            !(ip.is_private()
-                || ip.is_loopback()
-                || ip.is_link_local()
-                || ip.is_broadcast()
-                || ip.is_documentation()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                || ip.octets()[0] == 0
-                || ip.octets()[0] >= 240
-                // Conservatively exclude IETF protocol assignments, including anycast exceptions.
-                || ip.octets()[..3] == [192, 0, 0]
-                || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
-                || (ip.octets()[0] == 198 && (18..=19).contains(&ip.octets()[1])))
-        }
-        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or_else(
-            || {
-                !(ip.is_loopback()
-                    || ip.is_unspecified()
-                    || ip.is_unique_local()
-                    || ip.is_unicast_link_local()
-                    || ip.is_multicast()
-                    || ip.segments()[0] & 0xe000 != 0x2000
-                    || (ip.segments()[0] == 0x2001 && ip.segments()[1] == 0x0db8))
-            },
-            |ip| public_address(IpAddr::V4(ip)),
-        ),
-    }
 }
 
 // TUN clients can map a public hostname to a synthetic benchmarking address.

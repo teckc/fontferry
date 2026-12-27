@@ -29,10 +29,17 @@ pub(super) async fn dashboard(app: tauri::AppHandle) -> std::result::Result<Dash
     let statuses = cached_statuses(&state, &installed)
         .await
         .map_err(|e| e.to_string())?;
-    let activities = state
+    let sources = state
         .state
-        .list_activity(100)
-        .map_err(|error| error.to_string())?;
+        .load_user_sources(&state.catalog_ids)
+        .map_err(|e| e.to_string())?;
+    let mut activities = sources.warnings;
+    activities.extend(
+        state
+            .state
+            .list_activity(100)
+            .map_err(|error| error.to_string())?,
+    );
     let mut update_modes = std::collections::BTreeMap::new();
     for item in &installed {
         update_modes.insert(
@@ -45,13 +52,7 @@ pub(super) async fn dashboard(app: tauri::AppHandle) -> std::result::Result<Dash
         );
     }
     Ok(Dashboard {
-        user_source_ids: state
-            .state
-            .list_user_sources()
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|source| source.id)
-            .collect(),
+        user_source_ids: sources.stored_ids,
         tracked_ids: tracked_ids(&state, &installed).await?,
         update_modes,
         fonts: state.engine.fonts().await,
@@ -232,6 +233,9 @@ pub(super) async fn uninstall_font(
     font_id: String,
     state: State<'_, AppState>,
 ) -> std::result::Result<(), String> {
+    if state.conflicting_ids.contains(&font_id) {
+        return Err("来源 ID 冲突，已暂停更改。请保留原记录并检查字体来源。".into());
+    }
     state
         .engine
         .uninstall(&font_id)
@@ -244,6 +248,9 @@ pub(super) async fn rollback_font(
     font_id: String,
     state: State<'_, AppState>,
 ) -> std::result::Result<InstalledFont, String> {
+    if state.conflicting_ids.contains(&font_id) {
+        return Err("来源 ID 冲突，已暂停更改。请保留原记录并检查字体来源。".into());
+    }
     state
         .engine
         .rollback(&font_id)
@@ -258,6 +265,9 @@ pub(super) async fn save_source(
     state: State<'_, AppState>,
 ) -> std::result::Result<(), String> {
     use fontferry_core::{ArtifactProvider, ReleaseSource, VersionProvider};
+    if state.catalog_ids.contains(&definition.id) {
+        return Err("自定义字体 ID 与目录冲突，请使用不同 ID".into());
+    }
     definition.validate().map_err(|e| e.to_string())?;
     fontferry_platform::validate_public_https(&definition.homepage).map_err(|e| e.to_string())?;
     if definition.license.url != definition.homepage || definition.name.trim().is_empty() {
@@ -326,25 +336,13 @@ pub(super) async fn save_source(
     {
         return Err("该 ID 已关联受管字体，请另选 ID，避免更换更新来源".into());
     }
-    let user_ids: Vec<_> = state
+    let user_ids = state
         .state
-        .list_user_sources()
+        .load_user_sources(&state.catalog_ids)
         .map_err(|e| e.to_string())?
-        .into_iter()
-        .map(|f| f.id)
-        .collect();
+        .stored_ids;
     if user_ids.contains(&definition.id) != replace {
         return Err("本机来源已变更，请刷新后重新确认".into());
-    }
-    if state
-        .engine
-        .fonts()
-        .await
-        .iter()
-        .any(|f| f.id == definition.id)
-        && !user_ids.contains(&definition.id)
-    {
-        return Err("自定义字体 ID 与内置目录冲突，请使用不同 ID".into());
     }
     state
         .state
@@ -494,7 +492,14 @@ fn app_updater(
 ) -> std::result::Result<tauri_plugin_updater::Updater, String> {
     let mut builder = app
         .updater_builder()
-        .timeout(std::time::Duration::from_secs(180))
+        .timeout(std::time::Duration::from_secs(30))
+        .configure_client(|client| {
+            client
+                .https_only(true)
+                .referer(false)
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .read_timeout(std::time::Duration::from_secs(60))
+        })
         .endpoints(vec![endpoint])
         .map_err(|error| error.to_string())?;
     if let Some(proxy) = proxy {
@@ -524,8 +529,8 @@ pub(super) async fn refresh_catalog(
         &state.http,
         &catalog_url,
         &signature_url,
-        &state.paths.catalog_cache_body(),
-        &state.paths.catalog_cache_signature(),
+        &state.paths,
+        &state.state,
         &verifier,
     )
     .await

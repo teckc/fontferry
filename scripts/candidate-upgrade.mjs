@@ -68,6 +68,9 @@ const doctor = () => {
 const ledger = doctor();
 const db = new DatabaseSync(ledger);
 db.prepare('INSERT OR REPLACE INTO settings(key,value_json) VALUES(?,?)').run('update-channel', '"beta"');
+// Simulate an unreadable custom source carried over from the previous release.
+db.prepare('INSERT INTO user_sources(font_id,definition_json,updated_at) VALUES(?,?,?)')
+  .run('fixture-old-source', '{}', 'original');
 db.close();
 
 const key = join(dir, 'ephemeral.key');
@@ -114,7 +117,7 @@ try {
 } finally {
   server.close();
 }
-assert.deepEqual(requests, ['equal', 'older', 'preview', 'wrong-channel',
+assert.deepEqual(requests, ['equal', 'older', 'preview', 'wrong-channel', 'wrong-version',
   ...['wrong-key', 'truncated', 'corrupt', 'busy', 'valid'].flatMap(p => [p, 'download/' + p])]);
 if (windows) {
   // The updater exits after handing off to NSIS. Wait for /UPDATE /R, not
@@ -145,5 +148,6 @@ assert.equal(doctor(), ledger);
 const reopened = new DatabaseSync(ledger, { readOnly: true });
 assert.equal(reopened.prepare("SELECT value_json FROM settings WHERE key='update-channel'").get().value_json, '"beta"');
 assert.equal(reopened.prepare('PRAGMA quick_check').get().quick_check, 'ok');
+assert.equal(reopened.prepare("SELECT definition_json FROM user_sources WHERE font_id='fixture-old-source'").get().definition_json, '{}');
 reopened.close();
 console.log('PASS', platform, previous, '->', version, 'verified installed binary, relaunch, ledger and saved channel');

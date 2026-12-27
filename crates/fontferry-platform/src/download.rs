@@ -4,6 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use fontferry_core::filesystem;
 use fontferry_core::{
     ArtifactProvider, ArtifactSource, DownloadedArtifact, FontDefinition, FontFerryError, Release,
     Result, select_variant_assets,
@@ -87,16 +88,20 @@ impl ArtifactSource for HttpClient {
             }
         }
 
+        let mut remaining = MAX_DOWNLOAD_BYTES;
         let mut downloaded = Vec::with_capacity(assets.len());
         for (index, (name, mut asset)) in assets.into_iter().enumerate() {
-            let path = download_one(
-                self,
+            validate_public_https(&asset.url)?;
+            let (path, size) = download_with_retries(
+                self.download_client(),
                 &asset.url,
                 &format!("{index}-{}", safe_filename(&name)),
                 asset.digest.as_deref(),
                 staging_directory,
+                remaining,
             )
             .await?;
+            remaining -= size;
             asset.required_members.sort();
             asset.required_members.dedup();
             downloaded.push(DownloadedArtifact {
@@ -109,34 +114,33 @@ impl ArtifactSource for HttpClient {
     }
 }
 
-async fn download_one(
-    client: &HttpClient,
-    url: &Url,
-    filename: &str,
-    expected_digest: Option<&str>,
-    staging_directory: &Path,
-) -> Result<PathBuf> {
-    validate_public_https(url)?;
-    download_with_retries(
-        client.download_client(),
-        url,
-        filename,
-        expected_digest,
-        staging_directory,
-    )
-    .await
-}
-
 async fn download_with_retries(
     client: &Client,
     url: &Url,
     filename: &str,
     expected_digest: Option<&str>,
     staging_directory: &Path,
-) -> Result<PathBuf> {
-    let partial = staging_directory.join(format!("{filename}.part"));
+    limit: u64,
+) -> Result<(PathBuf, u64)> {
+    filesystem::require_directory(staging_directory)
+        .map_err(|e| FontFerryError::State(e.to_string()))?;
+    if !crate::archive_path::valid_component(filename) {
+        return Err(FontFerryError::DownloadRejected(
+            "invalid download filename".into(),
+        ));
+    }
+    let expected_digest = expected_digest.map(normalize_sha256).transpose()?;
     for attempt in 1..=MAX_DOWNLOAD_ATTEMPTS {
-        match download_attempt(client, url, filename, expected_digest, staging_directory).await {
+        match download_attempt(
+            client,
+            url,
+            filename,
+            expected_digest,
+            staging_directory,
+            limit,
+        )
+        .await
+        {
             Ok(path) => return Ok(path),
             Err(AttemptError::Network(error)) => {
                 let dns_rejection = crate::http::non_public_dns_error(&error);
@@ -149,14 +153,12 @@ async fn download_with_retries(
                     status = ?error.status(),
                     "font download failed"
                 );
-                let _ = tokio::fs::remove_file(&partial).await;
                 if !retry {
                     return Err(dns_rejection.unwrap_or_else(|| friendly_download_error(&error)));
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(500 * attempt as u64)).await;
             }
             Err(AttemptError::Fatal(error)) => {
-                let _ = tokio::fs::remove_file(&partial).await;
                 return Err(error);
             }
         }
@@ -175,7 +177,8 @@ async fn download_attempt(
     filename: &str,
     expected_digest: Option<&str>,
     staging_directory: &Path,
-) -> std::result::Result<PathBuf, AttemptError> {
+    limit: u64,
+) -> std::result::Result<(PathBuf, u64), AttemptError> {
     let response = client
         .get(url.clone())
         .header(reqwest::header::USER_AGENT, "FontFerry/0.2")
@@ -186,54 +189,54 @@ async fn download_attempt(
         .map_err(AttemptError::Network)?;
     if response
         .content_length()
-        .is_some_and(|length| length > MAX_DOWNLOAD_BYTES)
+        .is_some_and(|length| length > limit)
     {
         return Err(AttemptError::Fatal(FontFerryError::DownloadRejected(
-            "download exceeds the 2 GiB limit".into(),
+            "downloads exceed the 2 GiB operation limit".into(),
         )));
     }
 
-    let partial = staging_directory.join(format!("{filename}.part"));
+    let state_error = |e: std::io::Error| AttemptError::Fatal(FontFerryError::State(e.to_string()));
+    filesystem::require_directory(staging_directory).map_err(state_error)?;
+    let temporary = tempfile::NamedTempFile::new_in(staging_directory).map_err(state_error)?;
+    let mut file = File::from_std(temporary.as_file().try_clone().map_err(state_error)?);
     let completed = staging_directory.join(filename);
-    let mut file = File::create(&partial)
-        .await
-        .map_err(|error| AttemptError::Fatal(FontFerryError::State(error.to_string())))?;
     let mut stream = response.bytes_stream();
     let mut size = 0_u64;
     let mut hash = Sha256::new();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(AttemptError::Network)?;
-        size = size.saturating_add(chunk.len() as u64);
-        if size > MAX_DOWNLOAD_BYTES {
-            return Err(AttemptError::Fatal(FontFerryError::DownloadRejected(
-                "download exceeds the 2 GiB limit".into(),
-            )));
+    let transfer = async {
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(AttemptError::Network)?;
+            size = size.saturating_add(chunk.len() as u64);
+            if size > limit {
+                return Err(AttemptError::Fatal(FontFerryError::DownloadRejected(
+                    "downloads exceed the 2 GiB operation limit".into(),
+                )));
+            }
+            hash.update(&chunk);
+            file.write_all(&chunk).await.map_err(state_error)?;
         }
-        hash.update(&chunk);
-        file.write_all(&chunk)
-            .await
-            .map_err(|error| AttemptError::Fatal(FontFerryError::State(error.to_string())))?;
+        Ok(())
     }
-    file.flush()
-        .await
-        .map_err(|error| AttemptError::Fatal(FontFerryError::State(error.to_string())))?;
+    .await;
+    // Even on a stream error, drain Tokio's pending write before the temporary
+    // path is removed. An outstanding handle can delay deletion on Windows.
+    file.flush().await.map_err(state_error)?;
+    drop(file);
+    transfer?;
     let actual = hex::encode(hash.finalize());
-    if let Some(digest) = expected_digest {
-        let expected = fontferry_core::sha256_digest(digest).ok_or_else(|| {
-            AttemptError::Fatal(FontFerryError::DownloadRejected(format!(
-                "invalid SHA-256 for '{filename}'"
-            )))
-        })?;
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(AttemptError::Fatal(FontFerryError::DownloadRejected(
-                format!("SHA-256 mismatch for '{filename}'"),
-            )));
-        }
+    if let Some(expected) = expected_digest
+        && !actual.eq_ignore_ascii_case(expected)
+    {
+        return Err(AttemptError::Fatal(FontFerryError::DownloadRejected(
+            format!("SHA-256 mismatch for '{filename}'"),
+        )));
     }
-    tokio::fs::rename(&partial, &completed)
-        .await
-        .map_err(|error| AttemptError::Fatal(FontFerryError::State(error.to_string())))?;
-    Ok(completed)
+    filesystem::require_directory(staging_directory).map_err(state_error)?;
+    temporary
+        .persist_noclobber(&completed)
+        .map_err(|e| state_error(e.error))?;
+    Ok((completed, size))
 }
 
 fn retryable(error: &reqwest::Error) -> bool {
@@ -263,6 +266,11 @@ fn friendly_download_error(error: &reqwest::Error) -> FontFerryError {
     FontFerryError::Network(message.into())
 }
 
+fn normalize_sha256(value: &str) -> Result<&str> {
+    fontferry_core::sha256_digest(value)
+        .ok_or_else(|| FontFerryError::DownloadRejected("expected a SHA-256 digest".into()))
+}
+
 fn safe_filename(value: &str) -> String {
     value
         .chars()
@@ -279,13 +287,28 @@ fn safe_filename(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        io::{Read, Write},
-        net::TcpListener,
-        thread,
-    };
+    use std::time::Duration;
+
+    use tokio::{io::AsyncReadExt, net::TcpListener, time::timeout};
 
     use super::*;
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    async fn serve(listener: TcpListener, responses: &[(usize, &str)]) -> std::io::Result<()> {
+        timeout(TEST_TIMEOUT, async {
+            for (length, body) in responses {
+                let (mut stream, _) = listener.accept().await?;
+                let _ = stream.read(&mut [0; 1024]).await?;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(response.as_bytes()).await?;
+            }
+            Ok(())
+        })
+        .await?
+    }
 
     #[test]
     fn filename_removes_path_and_shell_characters() {
@@ -293,78 +316,110 @@ mod tests {
         assert_eq!(safe_filename("font;$x.zip"), "font__x.zip");
     }
 
-    #[tokio::test]
-    async fn downloaded_file_must_match_published_digest()
-    -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let url = Url::parse(&format!("http://{}/font.zip", listener.local_addr()?))?;
-        let server = thread::spawn(move || -> std::io::Result<()> {
-            for _ in 0..2 {
-                let (mut socket, _) = listener.accept()?;
-                let mut request = [0_u8; 1024];
-                let _ = socket.read(&mut request)?;
-                socket.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
-                )?;
-            }
-            Ok(())
-        });
-        let client = Client::builder().no_proxy().build()?;
-        let directory = tempfile::tempdir()?;
-        let path = directory.path();
-        let wrong = format!("sha256:{}", "0".repeat(64));
-        assert!(matches!(
-            download_with_retries(&client, &url, "font.zip", Some(&wrong), path).await,
-            Err(FontFerryError::DownloadRejected(_))
-        ));
-        assert!(!path.join("font.zip").exists());
-        assert!(!path.join("font.zip.part").exists());
-        let digest = format!("sha256:{}", hex::encode(Sha256::digest(b"abc")));
-        let file = download_with_retries(&client, &url, "font.zip", Some(&digest), path).await?;
-        assert_eq!(tokio::fs::read(file).await?, b"abc");
-        server
-            .join()
-            .map_err(|_| std::io::Error::other("server panicked"))??;
+    #[test]
+    fn only_explicit_sha256_digests_are_accepted() -> Result<()> {
+        let hash = "ab".repeat(32);
+        assert_eq!(normalize_sha256(&format!("sha256:{hash}"))?, hash);
+        assert_eq!(normalize_sha256(&hash)?, hash);
+        for invalid in ["", "sha256:", "unknown:123", &"z".repeat(64)] {
+            assert!(normalize_sha256(invalid).is_err(), "{invalid:?}");
+        }
         Ok(())
     }
 
     #[tokio::test]
     async fn retries_an_interrupted_response_and_replaces_partial_file()
     -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let address = listener.local_addr()?;
-        let server = thread::spawn(move || -> std::io::Result<()> {
-            for attempt in 0..2 {
-                let (mut stream, _) = listener.accept()?;
-                let mut request = [0_u8; 1024];
-                let _ = stream.read(&mut request)?;
-                if attempt == 0 {
-                    stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nabc",
-                    )?;
-                } else {
-                    stream.write_all(
-                        b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n0123456789",
-                    )?;
-                }
-            }
-            Ok(())
-        });
-        let client = Client::builder().build()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = Url::parse(&format!("http://{}/font.zip", listener.local_addr()?))?;
+        let client = Client::builder().no_proxy().timeout(TEST_TIMEOUT).build()?;
         let directory = tempfile::tempdir()?;
-        let path = download_with_retries(
+        let download = download_with_retries(
             &client,
-            &Url::parse(&format!("http://{address}/font.zip"))?,
+            &url,
             "font.zip",
             None,
             directory.path(),
-        )
-        .await?;
-        assert_eq!(tokio::fs::read(path).await?, b"0123456789");
-        assert!(!directory.path().join("font.zip.part").exists());
-        server
-            .join()
-            .map_err(|_| std::io::Error::other("test server panicked"))??;
+            MAX_DOWNLOAD_BYTES,
+        );
+        let (server, result) = tokio::join!(
+            serve(listener, &[(10, "abc"), (10, "0123456789")]),
+            download
+        );
+        server?;
+        let (path, size) = result?;
+        assert_eq!(size, 10);
+        assert_eq!(path, directory.path().join("font.zip"));
+        assert_eq!(tokio::fs::read(&path).await?, b"0123456789");
+        let entries = std::fs::read_dir(directory.path())?
+            .map(|entry| entry.map(|file| file.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        assert_eq!(entries, [path]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn downloaded_file_must_match_published_digest()
+    -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let client = Client::builder().no_proxy().timeout(TEST_TIMEOUT).build()?;
+        let directory = tempfile::tempdir()?;
+        let digest = format!("sha256:{}", hex::encode(Sha256::digest(b"abc")));
+        let wrong = format!("sha256:{}", "0".repeat(64));
+        for (expected, limit, ok) in [(&wrong, 3, false), (&digest, 2, false), (&digest, 3, true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let url = Url::parse(&format!("http://{}/font.zip", listener.local_addr()?))?;
+            let download = download_with_retries(
+                &client,
+                &url,
+                "font.zip",
+                Some(expected),
+                directory.path(),
+                limit,
+            );
+            let (server, result) = tokio::join!(serve(listener, &[(3, "abc")]), download);
+            server?;
+            if ok {
+                let (file, size) = result?;
+                assert_eq!(size, 3);
+                assert_eq!(tokio::fs::read(file).await?, b"abc");
+            } else {
+                assert!(matches!(result, Err(FontFerryError::DownloadRejected(_))));
+                assert!(std::fs::read_dir(directory.path())?.next().is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_stream_and_digest_mismatch_leave_staging_empty()
+    -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let client = Client::builder().no_proxy().timeout(TEST_TIMEOUT).build()?;
+        let digest = "0".repeat(64);
+        for interrupted in [true, false] {
+            let directory = tempfile::tempdir()?;
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let url = Url::parse(&format!("http://{}/font.zip", listener.local_addr()?))?;
+            let responses = [(if interrupted { 10 } else { 3 }, "abc")];
+            let download = download_attempt(
+                &client,
+                &url,
+                "font.zip",
+                Some(&digest),
+                directory.path(),
+                MAX_DOWNLOAD_BYTES,
+            );
+            let (server, result) = tokio::join!(serve(listener, &responses), download);
+            server?;
+            if interrupted {
+                assert!(matches!(result, Err(AttemptError::Network(_))));
+            } else {
+                assert!(
+                    matches!(result, Err(AttemptError::Fatal(FontFerryError::DownloadRejected(message)))
+                    if message.contains("SHA-256 mismatch"))
+                );
+            }
+            assert!(std::fs::read_dir(directory.path())?.next().is_none());
+        }
         Ok(())
     }
 }

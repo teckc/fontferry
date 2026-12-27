@@ -1,11 +1,15 @@
 use std::{
+    collections::BTreeSet,
+    fs,
     path::Path,
     sync::{Mutex, MutexGuard},
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use fontferry_core::{
-    Activity, FontFerryError, InstalledFont, ObservedFont, Result, StateRepository, UpdatePolicy,
+    Activity, ActivityLevel, FontDefinition, FontFerryError, InstalledFont, ObservedFont, Result,
+    StateRepository, UpdatePolicy, filesystem,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
@@ -14,31 +18,73 @@ pub struct SqliteState {
     connection: Mutex<Connection>,
 }
 
+#[derive(Debug, Default)]
+pub struct UserSources {
+    pub stored_ids: Vec<String>,
+    pub definitions: Vec<FontDefinition>,
+    pub conflicting_ids: BTreeSet<String>,
+    /// Startup diagnostics, not new activity rows on every launch.
+    pub warnings: Vec<Activity>,
+}
+
+impl UserSources {
+    /// Neither source may inherit an installation keyed only by the shared ID.
+    pub fn merge_into(&mut self, catalog: &mut Vec<FontDefinition>) {
+        catalog.retain(|font| !self.conflicting_ids.contains(&font.id));
+        catalog.append(&mut self.definitions);
+    }
+}
+
 impl SqliteState {
     pub fn open(path: &Path) -> Result<Self> {
-        let journal = path.with_file_name("font-operation.json");
-        let pending = journal
-            .try_exists()
-            .map_err(|error| FontFerryError::State(error.to_string()))?;
-        let backups = path.with_file_name("backups");
-        if !pending
-            && !path
-                .try_exists()
-                .map_err(|e| FontFerryError::State(e.to_string()))?
-            && backups
-                .try_exists()
-                .map_err(|e| FontFerryError::State(e.to_string()))?
-            && std::fs::read_dir(backups)
-                .map_err(|e| FontFerryError::State(e.to_string()))?
-                .next()
+        Self::open_with_evidence(
+            path,
+            &path.with_file_name("staging"),
+            &path.with_file_name("backups"),
+        )
+    }
+
+    pub fn open_app(paths: &crate::AppPaths) -> Result<Self> {
+        Self::open_with_evidence(&paths.database(), &paths.staging, &paths.backups)
+    }
+
+    fn open_with_evidence(path: &Path, staging: &Path, backups: &Path) -> Result<Self> {
+        let state_error = |e: std::io::Error| FontFerryError::State(e.to_string());
+        let file = |p: &Path| -> Result<Option<u64>> {
+            match filesystem::plain_metadata(p).map_err(state_error)? {
+                None => Ok(None),
+                Some(meta) if meta.is_file() => Ok(Some(meta.len())),
+                Some(_) => Err(FontFerryError::State(
+                    "expected an ordinary ledger file".into(),
+                )),
+            }
+        };
+        let mut pending = file(&path.with_file_name("font-operation.json"))?.is_some();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = path.as_os_str().to_owned();
+            sidecar.push(suffix);
+            pending |= file(Path::new(&sidecar))?.is_some();
+        }
+        for directory in [staging, backups] {
+            if filesystem::plain_metadata(directory)
+                .map_err(state_error)?
                 .is_some()
-        {
+            {
+                pending |= fs::read_dir(directory)
+                    .map_err(state_error)?
+                    .next()
+                    .transpose()
+                    .map_err(state_error)?
+                    .is_some();
+            }
+        }
+        let size = file(path)?;
+        if pending && size.unwrap_or_default() == 0 {
             return Err(FontFerryError::State(
-                "检测到历史备份但缺少管理账本。请保留备份并恢复原数据库。".into(),
+                "recovery evidence without a font ledger; preserve database, journal, staging and backups".into(),
             ));
         }
-        // A missing ledger is not an empty committed ledger. Never create one
-        // beside recovery evidence. Missing ownership is never proof of a commit.
+        // Missing ownership must not be mistaken for a committed uninstall.
         let flags = if pending {
             OpenFlags::SQLITE_OPEN_READ_WRITE
         } else {
@@ -49,6 +95,9 @@ impl SqliteState {
                 "cannot open font ledger; preserve database, journal and backups: {error}"
             ))
         })?;
+        connection
+            .busy_timeout(Duration::from_secs(5))
+            .map_err(|e| FontFerryError::State(e.to_string()))?;
         if pending {
             let has_ledger: bool = connection
                 .query_row(
@@ -81,6 +130,7 @@ impl SqliteState {
         connection
             .execute_batch(
                 r#"
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS schema_migrations (
                   version INTEGER PRIMARY KEY
                 );
@@ -128,12 +178,41 @@ impl SqliteState {
                   record_json TEXT NOT NULL
                 );
                 INSERT OR IGNORE INTO schema_migrations(version) VALUES (1);
+                COMMIT;
                 "#,
             )
             .map_err(|error| FontFerryError::State(error.to_string()))?;
         Ok(Self {
             connection: Mutex::new(connection),
         })
+    }
+
+    pub(crate) fn cached_catalog(&self) -> Result<Option<(Vec<u8>, String)>> {
+        read_catalog_row(&*self.lock()?)
+    }
+
+    pub(crate) fn replace_catalog(
+        &self,
+        body: &[u8],
+        signature: &str,
+        check_current: impl FnOnce(&[u8], &str) -> Result<()>,
+    ) -> Result<()> {
+        // Compare and publish in one writer transaction, including across GUI processes.
+        let mut connection = self.lock()?;
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| FontFerryError::State(e.to_string()))?;
+        if let Some((previous, sig)) = read_catalog_row(&tx)? {
+            check_current(&previous, &sig)?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO catalog_cache(cache_key, body, signature, verified_at)
+             VALUES ('remote-v1', ?1, ?2, ?3)",
+            params![body, signature, time::OffsetDateTime::now_utc().to_string()],
+        )
+        .map_err(|e| FontFerryError::State(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| FontFerryError::State(e.to_string()))
     }
 
     pub fn list_activity(&self, limit: usize) -> Result<Vec<Activity>> {
@@ -228,19 +307,58 @@ impl SqliteState {
             .map_err(|e| FontFerryError::State(e.to_string()))
     }
 
-    pub fn list_user_sources(&self) -> Result<Vec<fontferry_core::FontDefinition>> {
+    pub fn load_user_sources(&self, catalog_ids: &BTreeSet<String>) -> Result<UserSources> {
         let connection = self.lock()?;
         let mut statement = connection
-            .prepare("SELECT definition_json FROM user_sources ORDER BY font_id")
+            .prepare("SELECT font_id, definition_json FROM user_sources ORDER BY font_id")
             .map_err(|error| FontFerryError::State(error.to_string()))?;
-        let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|error| FontFerryError::State(error.to_string()))?;
-        rows.map(|row| {
-            let json = row.map_err(|error| FontFerryError::State(error.to_string()))?;
-            serde_json::from_str(&json).map_err(|error| FontFerryError::State(error.to_string()))
-        })
-        .collect()
+        let sql_error = |error: rusqlite::Error| FontFerryError::State(error.to_string());
+        let mut rows = statement.query([]).map_err(sql_error)?;
+        let mut sources = UserSources::default();
+        // A failed query is fatal; a bad definition must not hide other rows or prevent recovery.
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let id = row.get::<_, String>(0);
+            if let Ok(key) = &id {
+                sources.stored_ids.push(key.clone());
+            }
+            let mut decode = || -> Result<FontDefinition> {
+                let id = id
+                    .as_ref()
+                    .map_err(|e| FontFerryError::State(e.to_string()))?;
+                // The ledger key reserves the ID even if its definition no longer decodes.
+                if catalog_ids.contains(id) {
+                    sources.conflicting_ids.insert(id.clone());
+                    return Err(FontFerryError::InvalidCatalog(
+                        "来源 ID 与目录冲突；为避免误用历史安装记录，同 ID 的目录项也已隔离，冲突解决前暂停自动更新".into(),
+                    ));
+                }
+                let json: String = row.get(1).map_err(sql_error)?;
+                let definition: FontDefinition = serde_json::from_str(&json)
+                    .map_err(|e| FontFerryError::InvalidCatalog(e.to_string()))?;
+                if *id != definition.id {
+                    return Err(FontFerryError::State(
+                        "source ID does not match ledger key".into(),
+                    ));
+                }
+                definition.validate()?;
+                Ok(definition)
+            };
+            match decode() {
+                Ok(definition) => sources.definitions.push(definition),
+                Err(error) => {
+                    let font_id = id.ok();
+                    let label = font_id.as_deref().unwrap_or("<invalid ID>");
+                    sources.warnings.push(Activity {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        message: format!("自定义字体源 {label:?} 已跳过，原记录已保留：{error}"),
+                        font_id,
+                        level: ActivityLevel::Warning,
+                        created_at: time::OffsetDateTime::now_utc(),
+                    });
+                }
+            }
+        }
+        Ok(sources)
     }
 
     pub fn save_observed(&self, observed: &ObservedFont) -> Result<()> {
@@ -302,6 +420,29 @@ impl SqliteState {
             .lock()
             .map_err(|_| FontFerryError::State("database mutex is poisoned".into()))
     }
+}
+
+fn read_catalog_row(connection: &Connection) -> Result<Option<(Vec<u8>, String)>> {
+    connection
+        .query_row(
+            "SELECT substr(body, 1, ?1), substr(signature, 1, 1025)
+         FROM catalog_cache WHERE cache_key = 'remote-v1'",
+            [crate::catalog::MAX_CATALOG_BYTES as i64 + 1],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| FontFerryError::State(e.to_string()))
+}
+
+fn decode_installed(id: &str, json: &str) -> Result<InstalledFont> {
+    let record: InstalledFont =
+        serde_json::from_str(json).map_err(|e| FontFerryError::State(e.to_string()))?;
+    if id != record.font_id || !fontferry_core::valid_font_id(id) {
+        return Err(FontFerryError::State(
+            "ownership ID does not match ledger key".into(),
+        ));
+    }
+    Ok(record)
 }
 
 #[async_trait]
@@ -402,14 +543,16 @@ impl StateRepository for SqliteState {
     async fn list_installed(&self) -> Result<Vec<InstalledFont>> {
         let connection = self.lock()?;
         let mut statement = connection
-            .prepare("SELECT record_json FROM installed_fonts ORDER BY font_id")
+            .prepare("SELECT font_id, record_json FROM installed_fonts ORDER BY font_id")
             .map_err(|error| FontFerryError::State(error.to_string()))?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
             .map_err(|error| FontFerryError::State(error.to_string()))?;
         rows.map(|row| {
-            let json = row.map_err(|error| FontFerryError::State(error.to_string()))?;
-            serde_json::from_str(&json).map_err(|error| FontFerryError::State(error.to_string()))
+            let (id, json) = row.map_err(|error| FontFerryError::State(error.to_string()))?;
+            decode_installed(&id, &json)
         })
         .collect()
     }
@@ -424,10 +567,8 @@ impl StateRepository for SqliteState {
             )
             .optional()
             .map_err(|error| FontFerryError::State(error.to_string()))?;
-        json.map(|value| {
-            serde_json::from_str(&value).map_err(|error| FontFerryError::State(error.to_string()))
-        })
-        .transpose()
+        json.map(|value| decode_installed(font_id, &value))
+            .transpose()
     }
 
     async fn save_installed(&self, installed: &InstalledFont) -> Result<()> {
@@ -507,6 +648,183 @@ impl StateRepository for SqliteState {
 mod recovery_open_tests {
     use super::*;
     type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    fn installed(root: &Path) -> InstalledFont {
+        InstalledFont {
+            font_id: "test-font".into(),
+            version: "2.0".into(),
+            variant_ids: vec!["regular".into()],
+            installed_at: time::OffsetDateTime::UNIX_EPOCH,
+            owned_files: vec![root.join("fonts").join("test-font-regular.ttf")],
+            previous: Some(fontferry_core::RollbackSnapshot {
+                version: "1.0".into(),
+                variant_ids: vec!["bold".into()],
+                backup_directory: root.join("backups").join("old"),
+            }),
+            manual_version: Some("2.1".into()),
+        }
+    }
+
+    fn source(id: &str, repository: &str) -> String {
+        serde_json::json!({
+            "id": id, "name": "Sample", "description": "", "homepage": "https://example.org",
+            "license": { "name": "Test", "url": "https://example.org/license",
+                "revision": "1", "requiresAcceptance": false, "redistributionAllowed": true },
+            "versionProvider": {"type": "githubRelease", "channel": "stable", "repository": repository},
+            "deliveryPolicy": "notifyOnly"
+        }).to_string()
+    }
+
+    #[tokio::test]
+    async fn catalog_conflict_quarantines_historical_install_and_keeps_other_sources() -> TestResult
+    {
+        let root = tempfile::tempdir()?;
+        let state = SqliteState::open(&root.path().join("fontferry.db"))?;
+        let record = installed(root.path());
+        state.save_installed(&record).await?;
+        let custom = serde_json::from_str(&source(&record.font_id, "custom/font"))?;
+        let other_custom = serde_json::from_str(&source("other-custom", "custom/other"))?;
+        state.save_user_source(&custom)?;
+        state.save_user_source(&other_custom)?;
+
+        let mut remote: FontDefinition =
+            serde_json::from_str(&source(&record.font_id, "new/font"))?;
+        remote.delivery_policy = fontferry_core::DeliveryPolicy::AutoInstall;
+        remote.artifact_provider = Some(fontferry_core::ArtifactProvider::GitHubAsset {
+            repository: "new/font".into(),
+        });
+        remote.validate()?;
+        let other_catalog: FontDefinition =
+            serde_json::from_str(&source("other-catalog", "new/other"))?;
+        let mut fonts = vec![remote, other_catalog.clone()];
+        let catalog_ids = fonts.iter().map(|font| font.id.clone()).collect();
+        let mut sources = state.load_user_sources(&catalog_ids)?;
+        assert_eq!(
+            sources.conflicting_ids,
+            BTreeSet::from([record.font_id.clone()])
+        );
+        assert_eq!(sources.warnings.len(), 1);
+        let warning = &sources.warnings[0];
+        assert_eq!(warning.level, ActivityLevel::Warning);
+        assert_eq!(warning.font_id.as_ref(), Some(&record.font_id));
+        assert!(warning.message.contains(&record.font_id));
+        assert!(warning.message.contains("冲突解决前暂停自动更新"));
+
+        sources.merge_into(&mut fonts);
+        assert_eq!(fonts, [other_catalog, other_custom]);
+        assert_eq!(state.list_installed().await?, [record]);
+        assert!(
+            state
+                .load_user_sources(&BTreeSet::new())?
+                .definitions
+                .contains(&custom)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upgrade_preserves_invalid_sources_without_activating_them() -> TestResult {
+        let root = tempfile::tempdir()?;
+        let database = root.path().join("fontferry.db");
+        let connection = Connection::open(&database)?;
+        connection.execute_batch(
+            "CREATE TABLE installed_fonts (font_id TEXT PRIMARY KEY, record_json TEXT NOT NULL);
+             CREATE TABLE user_sources (font_id TEXT PRIMARY KEY, definition_json TEXT NOT NULL,
+                                        updated_at TEXT NOT NULL);",
+        )?;
+        let mut record = installed(root.path());
+        record.previous = None;
+        fs::create_dir(root.path().join("fonts"))?;
+        let bytes = crate::test_support::font("Sample");
+        fs::write(&record.owned_files[0], &bytes)?;
+        connection.execute(
+            "INSERT INTO installed_fonts VALUES (?1, ?2)",
+            params![record.font_id, serde_json::to_string(&record)?],
+        )?;
+        let valid = source("test-font", "owner/repo");
+        let invalid = source("legacy-font", "owner/repo/");
+        for (id, json) in [("test-font", &valid), ("legacy-font", &invalid)] {
+            connection.execute(
+                "INSERT INTO user_sources VALUES (?1, ?2, 'original')",
+                params![id, json],
+            )?;
+        }
+        drop(connection);
+
+        let state = SqliteState::open(&database)?;
+        let sources = state.load_user_sources(&BTreeSet::new())?;
+        assert_eq!(
+            sources.definitions,
+            [serde_json::from_str::<FontDefinition>(&valid)?]
+        );
+        assert_eq!(sources.warnings.len(), 1);
+        let warning = &sources.warnings[0];
+        assert_eq!(warning.font_id.as_deref(), Some("legacy-font"));
+        assert!(warning.message.contains("owner/repository"));
+        assert_eq!(fs::read(&record.owned_files[0])?, bytes);
+        assert_eq!(state.list_installed().await?, [record]);
+        assert!(
+            state
+                .save_user_source(&serde_json::from_str(&invalid)?)
+                .is_err()
+        );
+        let preserved: (String, String) = state.lock()?.query_row(
+            "SELECT definition_json, updated_at FROM user_sources WHERE font_id='legacy-font'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(preserved, (invalid, "original".into()));
+
+        state.lock()?.execute(
+            "INSERT INTO user_sources VALUES ('broken', '{', 'original')",
+            [],
+        )?;
+        let sources = state.load_user_sources(&BTreeSet::from(["test-font".into()]))?;
+        assert!(sources.definitions.is_empty());
+        assert_eq!(sources.warnings.len(), 3);
+        assert!(
+            sources
+                .warnings
+                .iter()
+                .any(|w| w.font_id.as_deref() == Some("test-font")
+                    && w.message.contains("来源 ID 与目录冲突"))
+        );
+        let broken = BTreeSet::from(["broken".into()]);
+        assert_eq!(state.load_user_sources(&broken)?.conflicting_ids, broken);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_or_empty_ledger_preserves_sidecars_and_work_directories() -> TestResult {
+        for name in [
+            "fontferry.db-wal",
+            "fontferry.db-shm",
+            "fontferry.db-journal",
+            "backups/entry",
+            "staging/entry",
+        ] {
+            for exists in [false, true] {
+                let root = tempfile::tempdir()?;
+                let database = root.path().join("fontferry.db");
+                let evidence = root.path().join(name);
+                if exists {
+                    fs::write(&database, [])?;
+                }
+                fs::create_dir_all(evidence.parent().ok_or("parent")?)?;
+                fs::write(&evidence, b"retained")?;
+                assert!(
+                    SqliteState::open(&database).is_err(),
+                    "{name} exists={exists}"
+                );
+                assert_eq!(fs::read(evidence)?, b"retained");
+                assert_eq!(database.exists(), exists);
+                if exists {
+                    assert_eq!(fs::metadata(database)?.len(), 0);
+                }
+            }
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn replacing_a_source_clears_only_its_permissions_and_cached_versions() -> TestResult {

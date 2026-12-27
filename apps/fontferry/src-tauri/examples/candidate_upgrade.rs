@@ -60,6 +60,7 @@ async fn main() -> Result<()> {
     println!("PASS equal, downgrade and pre-release not offered on stable");
     for path in [
         "wrong-channel",
+        "wrong-version",
         "wrong-key",
         "truncated",
         "corrupt",
@@ -76,9 +77,14 @@ async fn main() -> Result<()> {
         } else {
             "stable"
         };
+        let requested = if path == "wrong-version" {
+            "0.2.9"
+        } else {
+            target
+        };
         let mut verified = false;
         let result = pending
-            .install(channel.into(), target.into(), || {
+            .install(channel.into(), requested.into(), || {
                 verified = true;
                 if path == "busy" {
                     Err("busy".into())

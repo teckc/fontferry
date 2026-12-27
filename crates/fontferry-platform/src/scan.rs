@@ -21,6 +21,7 @@ pub fn scan_font_awesome() -> Option<ObservedFont> {
         }
         for entry in WalkDir::new(root)
             .follow_links(false)
+            .follow_root_links(false)
             .into_iter()
             .filter_map(Result::ok)
         {

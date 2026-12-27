@@ -4,6 +4,8 @@ mod candidate;
 pub mod catalog;
 pub mod engine;
 pub mod error;
+pub mod filesystem;
+pub mod network;
 mod operation;
 pub mod ports;
 pub mod version;

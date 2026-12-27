@@ -53,13 +53,16 @@ pub(super) async fn run_cli(command: CliCommand) -> Result<()> {
         let _guard = fontferry_core::acquire_operation_lock(&paths.data.join("operations.lock"))?;
         fontferry_platform::remove_daily_schedule()?;
         if paths.database().is_file() && !paths.data.join("font-operation.json").try_exists()? {
-            let state = SqliteState::open(&paths.database())?;
+            let state = SqliteState::open_app(&paths)?;
             state.set_setting("schedule-enabled", &false)?;
             state.set_setting("schedule-pending", &Option::<bool>::None)?;
         }
         return Ok(());
     }
     let state = create_state()?;
+    for warning in &state.source_warnings {
+        eprintln!("警告：{}", warning.message);
+    }
     state.engine.recover().await?;
     match command {
         CliCommand::Check(arguments) => {

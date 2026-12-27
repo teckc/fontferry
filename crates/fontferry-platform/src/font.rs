@@ -4,8 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::archive_path::{EntryNames, MAX_ARCHIVE_ENTRIES, valid_component};
 use async_trait::async_trait;
 use flate2::read::GzDecoder;
+use fontferry_core::filesystem;
 use fontferry_core::{DownloadedArtifact, FontFerryError, FontPreparer, PreparedFont, Result};
 use sha2::{Digest, Sha256};
 use tar::Archive;
@@ -14,7 +16,7 @@ use walkdir::WalkDir;
 use zip::ZipArchive;
 
 const MAX_EXTRACTED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-const MAX_ARCHIVE_ENTRIES: usize = 10_000;
+pub(crate) const MAX_FONT_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default)]
 pub struct SafeFontPreparer;
@@ -38,40 +40,47 @@ fn prepare_sync(
     downloaded: &[DownloadedArtifact],
     staging_directory: &Path,
 ) -> Result<Vec<PreparedFont>> {
+    filesystem::require_directory(staging_directory).map_err(archive_error)?;
     let extracted = staging_directory.join("extracted");
-    fs::create_dir_all(&extracted).map_err(|error| FontFerryError::State(error.to_string()))?;
+    // Each operation has a private TempDir. Never merge with an existing tree.
+    fs::create_dir(&extracted).map_err(archive_error)?;
     let mut budget = ExtractionBudget::new(MAX_EXTRACTED_BYTES, MAX_ARCHIVE_ENTRIES);
     let mut prepared = Vec::new();
     for (index, artifact) in downloaded.iter().enumerate() {
         let path = &artifact.path;
-        let destination = extracted.join(index.to_string());
-        fs::create_dir_all(&destination)
-            .map_err(|error| FontFerryError::State(error.to_string()))?;
-        let lower = path
+        if path.parent() != Some(staging_directory) {
+            return Err(rejected("download is outside staging"));
+        }
+        let name = path
             .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+            .and_then(|v| v.to_str())
+            .filter(|name| valid_component(name))
+            .ok_or_else(|| rejected("invalid download filename"))?;
+        let lower = name.to_ascii_lowercase();
+        let destination = extracted.join(index.to_string());
+        fs::create_dir(&destination).map_err(archive_error)?;
+        let file = filesystem::open_regular(path).map_err(archive_error)?;
+        let size = file.metadata().map_err(archive_error)?.len();
+        budget.input_bytes = size.saturating_mul(256).max(8 * 1024 * 1024);
         if is_font_path(path) {
-            let filename = path
-                .file_name()
-                .ok_or_else(|| FontFerryError::FontRejected("font has no filename".into()))?;
             budget.entry()?;
-            budget.copy(
-                &mut File::open(path).map_err(archive_error)?,
-                &mut File::create(destination.join(filename)).map_err(archive_error)?,
+            write_entry(
+                &destination.join(name),
+                false,
+                size,
+                &mut &file,
+                &mut budget,
             )?;
         } else if lower.ends_with(".zip") {
-            extract_zip(path, &destination, &mut budget)?;
+            extract_zip(file, &destination, &mut budget)?;
         } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-            extract_tar_gz(path, &destination, &mut budget)?;
+            extract_tar(GzDecoder::new(file), &destination, &mut budget)?;
+        } else if lower.ends_with(".tar") {
+            extract_tar(file, &destination, &mut budget)?;
         } else if lower.ends_with(".7z") {
-            extract_7z(path, &destination, &mut budget)?;
+            extract_7z(file, &destination, &mut budget)?;
         } else {
-            return Err(FontFerryError::ArchiveRejected(format!(
-                "unsupported file '{}'",
-                path.display()
-            )));
+            return Err(rejected("unsupported download format"));
         }
         validate_extracted_tree(&destination)?;
         for path in select_font_files(&destination, artifact)? {
@@ -88,7 +97,10 @@ fn prepare_sync(
 
 fn select_font_files(root: &Path, artifact: &DownloadedArtifact) -> Result<Vec<PathBuf>> {
     let mut fonts = Vec::new();
-    for entry in WalkDir::new(root).follow_links(false) {
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .follow_root_links(false)
+    {
         let entry = entry.map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
         if entry.file_type().is_file() && is_font_path(entry.path()) {
             fonts.push(entry.into_path());
@@ -114,132 +126,189 @@ fn select_font_files(root: &Path, artifact: &DownloadedArtifact) -> Result<Vec<P
     Ok(selected)
 }
 
-fn extract_7z(path: &Path, destination: &Path, budget: &mut ExtractionBudget) -> Result<()> {
-    sevenz_rust2::decompress_file_with_extract_fn(path, destination, |entry, reader, _| {
-        let result = (|| -> Result<()> {
-            budget.entry()?;
-            let target = safe_target(destination, Path::new(entry.name()))?;
-            if entry.is_directory() {
-                fs::create_dir_all(target).map_err(archive_error)?;
-            } else {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent).map_err(archive_error)?;
-                }
-                let mut output = File::options()
-                    .write(true)
-                    .create_new(true)
-                    .open(target)
-                    .map_err(archive_error)?;
-                budget.copy(reader, &mut output)?;
-            }
-            Ok(())
-        })();
-        result
-            .map(|()| true)
-            .map_err(|e| sevenz_rust2::Error::from(std::io::Error::other(e.to_string())))
-    })
-    .map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))
+fn rejected(reason: &str) -> FontFerryError {
+    FontFerryError::ArchiveRejected(reason.into())
 }
 
-fn extract_zip(source: &Path, destination: &Path, budget: &mut ExtractionBudget) -> Result<()> {
-    let file =
-        File::open(source).map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
-    let mut archive = ZipArchive::new(file)
-        .map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
-    if archive.len() > MAX_ARCHIVE_ENTRIES {
-        return Err(FontFerryError::ArchiveRejected(
-            "archive contains too many entries".into(),
-        ));
+fn write_entry(
+    target: &Path,
+    directory: bool,
+    expected: u64,
+    reader: &mut dyn Read,
+    budget: &mut ExtractionBudget,
+) -> Result<()> {
+    if directory {
+        if expected != 0 {
+            return Err(rejected("directory has a payload"));
+        }
+        return filesystem::create_directories(target).map_err(archive_error);
     }
+    let parent = target
+        .parent()
+        .ok_or_else(|| rejected("missing extraction directory"))?;
+    filesystem::create_directories(parent).map_err(archive_error)?;
+    let mut output = File::create_new(target).map_err(archive_error)?;
+    let limit = if is_font_path(target) {
+        MAX_FONT_BYTES
+    } else {
+        MAX_EXTRACTED_BYTES
+    };
+    if expected > limit {
+        return Err(rejected("entry exceeds file size limit"));
+    }
+    budget.copy_exact(reader, &mut output, expected)?;
+    output.flush().map_err(archive_error)
+}
+
+fn validate_kind(mode: u32, directory: bool) -> Result<()> {
+    let kind = mode & 0o170000;
+    if kind != 0 && kind != if directory { 0o040000 } else { 0o100000 } {
+        return Err(rejected("archive contains a link or special file"));
+    }
+    Ok(())
+}
+
+fn extract_7z(file: File, destination: &Path, budget: &mut ExtractionBudget) -> Result<()> {
+    let mut archive = sevenz_rust2::ArchiveReader::new(file, sevenz_rust2::Password::empty())
+        .map_err(|error| rejected(&error.to_string()))?;
+    if archive.archive().files.len() > budget.entries {
+        return Err(rejected("archive contains too many entries"));
+    }
+    let mut names = EntryNames::default();
+    archive
+        .for_each_entries(|entry, reader| {
+            let result = (|| -> Result<()> {
+                budget.entry()?;
+                let attributes = entry.windows_attributes();
+                if entry.is_anti_item()
+                    || (entry.has_windows_attributes && attributes & 0x440 != 0)
+                    || (entry.is_directory() && entry.has_stream)
+                {
+                    return Err(rejected("unsupported 7z entry type"));
+                }
+                if entry.has_windows_attributes {
+                    validate_kind(attributes >> 16, entry.is_directory())?;
+                }
+                let target = names
+                    .reserve(destination, entry.name(), entry.is_directory())
+                    .map_err(archive_error)?;
+                write_entry(&target, entry.is_directory(), entry.size(), reader, budget)
+            })();
+            result
+                .map(|()| true)
+                .map_err(|e| sevenz_rust2::Error::from(std::io::Error::other(e.to_string())))
+        })
+        .map_err(|error| rejected(&error.to_string()))
+}
+
+fn extract_zip(file: File, destination: &Path, budget: &mut ExtractionBudget) -> Result<()> {
+    let mut archive = ZipArchive::new(file).map_err(|error| rejected(&error.to_string()))?;
+    if archive.len() > budget.entries
+        || archive.has_duplicate_names()
+        || archive
+            .has_overlapping_entries()
+            .map_err(|error| rejected(&error.to_string()))?
+    {
+        return Err(rejected("too many, duplicate or overlapping ZIP entries"));
+    }
+    let mut names = EntryNames::default();
     for index in 0..archive.len() {
         budget.entry()?;
         let mut entry = archive
             .by_index(index)
-            .map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
-        if entry
-            .unix_mode()
-            .is_some_and(|mode| mode & 0o170000 == 0o120000)
-        {
-            return Err(FontFerryError::ArchiveRejected(
-                "archive contains a symbolic link".into(),
-            ));
-        }
-        // Validate the archive spelling before ZIP normalizes separators to the host format.
-        let name = entry
-            .name()
-            .map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
-        let target = safe_target(destination, Path::new(name.as_ref()))?;
-        if entry.enclosed_name().is_none() {
-            return Err(FontFerryError::ArchiveRejected(
-                "archive entry escapes destination".into(),
-            ));
-        }
-        if entry.is_dir() {
-            fs::create_dir_all(&target)
-                .map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
-        }
-        let mut output = File::options()
-            .write(true)
-            .create_new(true)
-            .open(target)
-            .map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
-        budget.copy(&mut entry, &mut output)?;
-        output
-            .flush()
-            .map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
+            .map_err(|error| rejected(&error.to_string()))?;
+        let directory = entry.is_dir();
+        validate_kind(entry.unix_mode().unwrap_or_default(), directory)?;
+        // Use the original name, not a normalized Path that has lost components.
+        let name = entry.name().map_err(|error| rejected(&error.to_string()))?;
+        let target = names
+            .reserve(destination, &name, directory)
+            .map_err(archive_error)?;
+        write_entry(&target, directory, entry.size(), &mut entry, budget)?;
     }
     Ok(())
 }
 
-fn extract_tar_gz(source: &Path, destination: &Path, budget: &mut ExtractionBudget) -> Result<()> {
-    let file = File::open(source).map_err(archive_error)?;
-    let mut archive = Archive::new(GzDecoder::new(file));
-    for entry in archive.entries().map_err(archive_error)? {
+fn extract_tar(reader: impl Read, destination: &Path, budget: &mut ExtractionBudget) -> Result<()> {
+    // Count metadata records too; bound extensions before allocating their contents.
+    let mut archive = Archive::new(reader);
+    let mut names = EntryNames::default();
+    let mut next_name = None;
+    let mut pending = false;
+    for entry in archive.entries().map_err(archive_error)?.raw(true) {
         budget.entry()?;
         let mut entry = entry.map_err(archive_error)?;
-        let target = safe_target(destination, &entry.path().map_err(archive_error)?)?;
         let kind = entry.header().entry_type();
-        if kind.is_dir() {
-            fs::create_dir_all(target).map_err(archive_error)?;
-        } else if kind.is_file() {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(archive_error)?;
+        if kind.is_gnu_longname() || kind.is_pax_local_extensions() {
+            if pending || entry.size() > 64 * 1024 {
+                return Err(rejected("invalid or excessive TAR metadata"));
             }
-            let mut output = File::options()
-                .write(true)
-                .create_new(true)
-                .open(target)
-                .map_err(archive_error)?;
-            budget.copy(&mut entry, &mut output)?;
-        } else {
-            return Err(FontFerryError::ArchiveRejected(
-                "archive contains a link or special file".into(),
-            ));
+            pending = true;
+            let mut data = Vec::new();
+            let size = entry.size();
+            budget.copy_exact(&mut entry, &mut data, size)?;
+            if kind.is_gnu_longname() {
+                if data.last() == Some(&0) {
+                    data.pop();
+                }
+                next_name = Some(data);
+            } else {
+                for field in tar::PaxExtensions::new(&data) {
+                    let field = field.map_err(archive_error)?;
+                    match field.key_bytes() {
+                        b"path" if next_name.is_none() => {
+                            next_name = Some(field.value_bytes().to_vec())
+                        }
+                        b"path" | b"linkpath" | b"size" => {
+                            return Err(rejected("unsupported TAR override"));
+                        }
+                        key if key.starts_with(b"GNU.sparse.") => {
+                            return Err(rejected("sparse TAR entry"));
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            continue;
+        }
+        pending = false;
+        if !(kind.is_file() || kind.is_dir()) {
+            return Err(rejected("archive contains a link or special file"));
+        }
+        let bytes = next_name
+            .take()
+            .unwrap_or_else(|| entry.path_bytes().into_owned());
+        let name =
+            std::str::from_utf8(&bytes).map_err(|_| rejected("invalid TAR path encoding"))?;
+        // tar -cf archive.tar . emits a root directory and root-relative names.
+        // Strip only complete leading components; never normalize interior paths.
+        let relative = name.trim_start_matches("./");
+        if kind.is_dir() && !name.is_empty() && matches!(relative, "" | ".") {
+            if entry.size() != 0 {
+                return Err(rejected("directory has a payload"));
+            }
+            continue;
+        }
+        let target = names
+            .reserve(destination, relative, kind.is_dir())
+            .map_err(archive_error)?;
+        write_entry(&target, kind.is_dir(), entry.size(), &mut entry, budget)?;
+    }
+    if pending {
+        return Err(rejected("orphaned TAR metadata"));
+    }
+    // Read through the gzip trailer to check its checksum, with bounded TAR padding.
+    let mut tail = archive.into_inner().take(1024 * 1024 + 1);
+    let mut padding = [0; 8192];
+    loop {
+        let n = tail.read(&mut padding).map_err(archive_error)?;
+        if n == 0 {
+            return Ok(());
+        }
+        if tail.limit() == 0 || padding[..n].iter().any(|byte| *byte != 0) {
+            return Err(rejected("invalid trailing TAR data"));
         }
     }
-    Ok(())
-}
-
-fn safe_target(root: &Path, entry: &Path) -> Result<PathBuf> {
-    if entry.as_os_str().is_empty()
-        || entry.components().any(|c| {
-            !matches!(
-                c,
-                std::path::Component::Normal(_) | std::path::Component::CurDir
-            )
-        })
-        || entry.to_string_lossy().contains(['\\', ':'])
-    {
-        return Err(FontFerryError::ArchiveRejected(
-            "archive path escapes destination".into(),
-        ));
-    }
-    Ok(root.join(entry))
 }
 
 fn archive_error(error: std::io::Error) -> FontFerryError {
@@ -248,16 +317,35 @@ fn archive_error(error: std::io::Error) -> FontFerryError {
 
 struct ExtractionBudget {
     bytes: u64,
+    input_bytes: u64,
     entries: usize,
 }
 impl ExtractionBudget {
     fn new(bytes: u64, entries: usize) -> Self {
-        Self { bytes, entries }
+        Self {
+            bytes,
+            input_bytes: bytes,
+            entries,
+        }
     }
     fn entry(&mut self) -> Result<()> {
         self.entries = self.entries.checked_sub(1).ok_or_else(|| {
             FontFerryError::ArchiveRejected("operation contains too many archive entries".into())
         })?;
+        Ok(())
+    }
+    fn copy_exact(
+        &mut self,
+        reader: &mut dyn Read,
+        writer: &mut dyn Write,
+        expected: u64,
+    ) -> Result<()> {
+        // Charge actual bytes, but also require the decoder to agree with its header.
+        let mut entry = reader.take(expected);
+        self.copy(&mut entry, writer)?;
+        if entry.limit() != 0 || entry.into_inner().read(&mut [0]).map_err(archive_error)? != 0 {
+            return Err(rejected("entry length does not match declared size"));
+        }
         Ok(())
     }
     fn copy(&mut self, reader: &mut dyn Read, writer: &mut dyn Write) -> Result<()> {
@@ -270,17 +358,25 @@ impl ExtractionBudget {
             self.bytes = self.bytes.checked_sub(count as u64).ok_or_else(|| {
                 FontFerryError::ArchiveRejected("operation exceeds extraction byte budget".into())
             })?;
+            self.input_bytes = self
+                .input_bytes
+                .checked_sub(count as u64)
+                .ok_or_else(|| rejected("archive expansion exceeds ratio limit"))?;
             writer.write_all(&buffer[..count]).map_err(archive_error)?;
         }
     }
 }
 
 fn validate_extracted_tree(root: &Path) -> Result<()> {
+    filesystem::require_directory(root).map_err(archive_error)?;
     let canonical_root = fs::canonicalize(root)
         .map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
     let mut total = 0_u64;
     let mut count = 0_usize;
-    for entry in WalkDir::new(root).follow_links(false) {
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .follow_root_links(false)
+    {
         let entry = entry.map_err(|error| FontFerryError::ArchiveRejected(error.to_string()))?;
         count += 1;
         if count > MAX_ARCHIVE_ENTRIES {
@@ -288,7 +384,7 @@ fn validate_extracted_tree(root: &Path) -> Result<()> {
                 "extracted tree contains too many entries".into(),
             ));
         }
-        if entry.path_is_symlink() {
+        if filesystem::is_link(&fs::symlink_metadata(entry.path()).map_err(archive_error)?) {
             return Err(FontFerryError::ArchiveRejected(
                 "extracted tree contains a symbolic link".into(),
             ));
@@ -319,10 +415,10 @@ fn validate_extracted_tree(root: &Path) -> Result<()> {
 
 fn read_font_bytes(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(256 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+    filesystem::open_regular(path)
+        .and_then(|file| file.take(MAX_FONT_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| FontFerryError::FontRejected(error.to_string()))?;
-    if bytes.len() > 256 * 1024 * 1024 {
+    if bytes.len() as u64 > MAX_FONT_BYTES {
         return Err(FontFerryError::FontRejected("font exceeds 256 MiB".into()));
     }
     Ok(bytes)
@@ -330,6 +426,26 @@ fn read_font_bytes(path: &Path) -> Result<Vec<u8>> {
 
 pub fn inspect_font_file(path: &Path) -> Result<PreparedFont> {
     let bytes = read_font_bytes(path)?;
+    let extension = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let invalid =
+        || FontFerryError::FontRejected("font header does not match its extension".into());
+    match extension.as_str() {
+        "ttf" if bytes.starts_with(b"\0\x01\0\0") || bytes.starts_with(b"true") => (),
+        "otf" if bytes.starts_with(b"OTTO") => (),
+        "ttc" | "otc" => {
+            let faces = ttf_parser::fonts_in_collection(&bytes)
+                .filter(|count| (1..=1024).contains(count))
+                .ok_or_else(invalid)?;
+            for index in 1..faces {
+                Face::parse(&bytes, index).map_err(|_| invalid())?;
+            }
+        }
+        _ => return Err(invalid()),
+    }
     let info = font_metadata(path, &bytes)?;
     Ok(PreparedFont {
         path: path.to_path_buf(),
@@ -432,7 +548,7 @@ mod tests {
         archive.finish()?;
         assert!(
             extract_zip(
-                &archive_path,
+                File::open(&archive_path)?,
                 &root.join("out"),
                 &mut ExtractionBudget::new(1024, 10)
             )
@@ -452,8 +568,9 @@ mod tests {
         archive.write_all(b"font bytes")?;
         archive.finish()?;
         let destination = temporary.path().join("out");
+        fs::create_dir(&destination)?;
         extract_zip(
-            &archive_path,
+            File::open(&archive_path)?,
             &destination,
             &mut ExtractionBudget::new(1024, 10),
         )?;
@@ -540,7 +657,9 @@ mod budget_tests {
             "dir\\..\\outside",
         ] {
             assert!(
-                safe_target(Path::new("out"), Path::new(name)).is_err(),
+                EntryNames::default()
+                    .reserve(Path::new("out"), name, false)
+                    .is_err(),
                 "{name}"
             );
         }
@@ -561,24 +680,326 @@ mod sevenz_tests {
         writer.push_archive_entry(ArchiveEntry::new_file("payload.ttf"), Some(&b"sixsix"[..]))?;
         writer.finish()?;
         let out = directory.path().join("out");
-        assert!(extract_7z(&archive, &out, &mut ExtractionBudget::new(5, 10)).is_err());
+        assert!(
+            extract_7z(
+                File::open(&archive)?,
+                &out,
+                &mut ExtractionBudget::new(5, 10)
+            )
+            .is_err()
+        );
         assert!(fs::metadata(out.join("payload.ttf"))?.len() <= 5);
         let mut budget = ExtractionBudget::new(100, 1);
-        extract_7z(&archive, &directory.path().join("first"), &mut budget)?;
-        assert!(extract_7z(&archive, &directory.path().join("second"), &mut budget).is_err());
+        extract_7z(
+            File::open(&archive)?,
+            &directory.path().join("first"),
+            &mut budget,
+        )?;
+        assert!(
+            extract_7z(
+                File::open(&archive)?,
+                &directory.path().join("second"),
+                &mut budget
+            )
+            .is_err()
+        );
         let traversal = directory.path().join("traversal.7z");
         let mut writer = ArchiveWriter::create(&traversal)?;
         writer.push_archive_entry(ArchiveEntry::new_file("../escape.ttf"), Some(&b"bad"[..]))?;
         writer.finish()?;
         assert!(
             extract_7z(
-                &traversal,
+                File::open(&traversal)?,
                 &directory.path().join("safe"),
                 &mut ExtractionBudget::new(100, 10)
             )
             .is_err()
         );
         assert!(!directory.path().join("escape.ttf").exists());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+    use crate::test_support::{SEED, cases, font};
+    use flate2::{Compression, write::GzEncoder};
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn supported_containers_prepare_identical_font_bytes() -> TestResult {
+        let bytes = font("Sample");
+        let expected = hex::encode(Sha256::digest(&bytes));
+        for suffix in ["ttf", "zip", "tar", "tar.gz", "7z"] {
+            let temp = tempfile::tempdir()?;
+            let path = temp.path().join(format!("fixture.{suffix}"));
+            let names: Vec<_> = if suffix == "ttf" {
+                vec![format!("fixture.{suffix}")]
+            } else {
+                cases(256)
+                    .map(|(case, value)| format!("Fonts/{}/Sample-{case}-{value:x}.ttf", value % 8))
+                    .collect()
+            };
+            match suffix {
+                "ttf" => fs::write(&path, &bytes)?,
+                "zip" => {
+                    let mut writer = ZipWriter::new(File::create(&path)?);
+                    for name in &names {
+                        writer.start_file(name.as_str(), SimpleFileOptions::default())?;
+                        writer.write_all(&bytes)?;
+                    }
+                    writer.finish()?;
+                }
+                "7z" => {
+                    let mut writer = ArchiveWriter::create(&path)?;
+                    writer.push_archive_entries(
+                        names
+                            .iter()
+                            .map(|name| ArchiveEntry::new_file(name.as_str()))
+                            .collect(),
+                        names
+                            .iter()
+                            .map(|_| sevenz_rust2::SourceReader::new(bytes.as_slice()))
+                            .collect(),
+                    )?;
+                    writer.finish()?;
+                }
+                _ => {
+                    let mut builder = tar::Builder::new(Vec::new());
+                    let mut header = tar::Header::new_gnu();
+                    header.set_size(bytes.len() as u64);
+                    header.set_mode(0o644);
+                    for name in &names {
+                        builder.append_data(&mut header, name, bytes.as_slice())?;
+                    }
+                    let tar = builder.into_inner()?;
+                    if suffix == "tar" {
+                        fs::write(&path, tar)?;
+                    } else {
+                        let mut writer = GzEncoder::new(File::create(&path)?, Compression::fast());
+                        writer.write_all(&tar)?;
+                        writer.finish()?;
+                    }
+                }
+            }
+            let prepared = prepare_sync(
+                &[DownloadedArtifact {
+                    path,
+                    include_all: true,
+                    required_members: Vec::new(),
+                }],
+                temp.path(),
+            )
+            .map_err(|e| format!("seed={SEED:#x} format={suffix}: {e}"))?;
+            assert_eq!(
+                prepared.len(),
+                names.len(),
+                "seed={SEED:#x} format={suffix}"
+            );
+            let root = temp.path().join("extracted").join("0");
+            let by_path: std::collections::BTreeMap<_, _> =
+                prepared.iter().map(|font| (&font.path, font)).collect();
+            for (case, name) in names.iter().enumerate() {
+                let context = format!("seed={SEED:#x} case={case} format={suffix} name={name:?}");
+                let font = by_path
+                    .get(&root.join(name))
+                    .ok_or_else(|| context.clone())?;
+                assert_eq!(font.family, "Sample", "{context}");
+                assert_eq!(font.sha256, expected, "{context}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tar_root_entries_and_leading_dots_are_compatible_but_not_interior_dots() -> TestResult {
+        let bytes = font("Sample");
+        for suffix in ["tar", "tar.gz"] {
+            for name in [
+                "./Family/Regular.ttf",
+                "././Family/Regular.ttf",
+                "a/./b.ttf",
+                "./../b.ttf",
+                "./CON.ttf",
+                ".//b.ttf",
+                "./C:/b.ttf",
+                "./a:b.ttf",
+                r"./\\host\share\b.ttf",
+            ] {
+                let temp = tempfile::tempdir()?;
+                let path = temp.path().join(format!("fixture.{suffix}"));
+                let mut builder = tar::Builder::new(Vec::new());
+                for entry in [".", "./", "./Family/", name] {
+                    let mut header = tar::Header::new_gnu();
+                    // append_data would normalize the very components under test.
+                    header.as_old_mut().name[..entry.len()].copy_from_slice(entry.as_bytes());
+                    let data = if entry == name {
+                        header.set_entry_type(tar::EntryType::Regular);
+                        bytes.as_slice()
+                    } else {
+                        header.set_entry_type(tar::EntryType::Directory);
+                        &[]
+                    };
+                    header.set_size(data.len() as u64);
+                    header.set_cksum();
+                    builder.append(&header, data)?;
+                }
+                let tar = builder.into_inner()?;
+                if suffix == "tar.gz" {
+                    let mut writer = GzEncoder::new(File::create(&path)?, Compression::fast());
+                    writer.write_all(&tar)?;
+                    writer.finish()?;
+                } else {
+                    fs::write(&path, tar)?;
+                }
+                let result = prepare_sync(
+                    &[DownloadedArtifact {
+                        path,
+                        include_all: true,
+                        required_members: Vec::new(),
+                    }],
+                    temp.path(),
+                );
+                if name.ends_with("Family/Regular.ttf") {
+                    let prepared = result?;
+                    assert_eq!(prepared.len(), 1);
+                    assert_eq!(
+                        prepared[0].path,
+                        temp.path().join("extracted/0/Family/Regular.ttf")
+                    );
+                    assert_eq!(fs::read(&prepared[0].path)?, bytes);
+                } else {
+                    assert!(
+                        matches!(result, Err(FontFerryError::ArchiveRejected(_))),
+                        "{suffix} {name}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn decoder_length_must_match_the_stream() {
+        for (case, value) in cases(1024) {
+            let actual = value % 4096;
+            let expected = match case % 3 {
+                0 => actual,
+                1 => actual.saturating_sub(1),
+                _ => actual + 1,
+            };
+            let mut budget = ExtractionBudget::new(4096, 1);
+            let mut output = Vec::new();
+            let result =
+                budget.copy_exact(&mut std::io::repeat(0).take(actual), &mut output, expected);
+            assert_eq!(
+                result.is_ok(),
+                actual == expected,
+                "seed={SEED:#x} case={case} actual={actual} expected={expected}"
+            );
+            assert_eq!(
+                output.len() as u64,
+                actual.min(expected),
+                "seed={SEED:#x} case={case} actual={actual} expected={expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn streamed_limits_never_publish_excess_bytes() {
+        for (case, value) in cases(1024) {
+            let limit = value % 4096;
+            let size = (value >> 24) % 4096;
+            let mut budget = ExtractionBudget::new(limit, 1);
+            let mut output = Vec::new();
+            let result = budget.copy(&mut std::io::repeat(0).take(size), &mut output);
+            assert_eq!(
+                result.is_ok(),
+                size <= limit,
+                "seed={SEED:#x} case={case} size={size} limit={limit}"
+            );
+            assert!(
+                output.len() as u64 <= limit,
+                "seed={SEED:#x} case={case} size={size} limit={limit}"
+            );
+        }
+        let block = 64 * 1024;
+        for size in [block + 1, 2 * block, 2 * block + 17] {
+            for limit in [size - 1, size, size + 1] {
+                let mut budget = ExtractionBudget::new(limit, 1);
+                let mut output = Vec::new();
+                let result = budget.copy(&mut std::io::repeat(42).take(size), &mut output);
+                assert_eq!(result.is_ok(), size <= limit);
+                assert!(output.len() as u64 <= limit);
+                assert_eq!(
+                    output.len() as u64,
+                    if size <= limit {
+                        size
+                    } else {
+                        limit / block * block
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mismatched_font_container_and_special_entries_are_rejected_during_preparation() -> TestResult
+    {
+        let temp = tempfile::tempdir()?;
+        for suffix in ["otf", "ttc", "otc", "woff2"] {
+            let path = temp.path().join(format!("sample.{suffix}"));
+            fs::write(&path, font("Sample"))?;
+            assert!(inspect_font_file(&path).is_err(), "{suffix}");
+        }
+        for mode in [0o010000, 0o020000, 0o060000, 0o120000, 0o140000] {
+            assert!(validate_kind(mode, false).is_err(), "{mode:o}");
+        }
+        for kind in [
+            tar::EntryType::Link,
+            tar::EntryType::Symlink,
+            tar::EntryType::Fifo,
+        ] {
+            let mut builder = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(0);
+            header.set_entry_type(kind);
+            builder.append_data(&mut header, "entry", std::io::empty())?;
+            let data = builder.into_inner()?;
+            assert!(
+                extract_tar(
+                    data.as_slice(),
+                    temp.path(),
+                    &mut ExtractionBudget::new(100, 2)
+                )
+                .is_err()
+            );
+            assert!(!temp.path().join("entry").exists());
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extraction_refuses_junction_parent() -> TestResult {
+        let temp = tempfile::tempdir()?;
+        let _link = crate::test_support::Junction::new(temp.path(), "linked")?;
+        let mut budget = ExtractionBudget::new(32, 1);
+        assert!(
+            write_entry(
+                &temp.path().join("linked/font.ttf"),
+                false,
+                4,
+                &mut &b"data"[..],
+                &mut budget
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read_dir(temp.path().join("peer"))?.count(), 0);
         Ok(())
     }
 }

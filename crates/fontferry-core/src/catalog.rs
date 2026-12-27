@@ -1,13 +1,79 @@
 use std::collections::BTreeSet;
 
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Serialize,
+    de::{MapAccess, SeqAccess, Visitor},
+};
 use time::{Date, OffsetDateTime};
 use url::Url;
 
 use crate::{FontFerryError, Result};
 
+fn public_url<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Url, D::Error> {
+    let raw = String::deserialize(deserializer)?;
+    crate::network::parse_public_https(&raw).map_err(serde::de::Error::custom)
+}
+
 pub const CATALOG_SCHEMA_VERSION: u32 = 2;
+
+/// Deserialize before the typed catalog: Serde otherwise skips unknown fields,
+/// including duplicate keys in nested extension objects. Compare decoded keys.
+#[derive(Debug)]
+pub struct UniqueObjectKeys;
+
+impl<'de> Deserialize<'de> for UniqueObjectKeys {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for UniqueObjectKeys {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON with unique object keys")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> std::result::Result<Self, M::Error> {
+        let mut keys = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key) {
+                return Err(serde::de::Error::custom("duplicate JSON object key"));
+            }
+            map.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> std::result::Result<Self, S::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_unit<E>(self) -> std::result::Result<Self, E> {
+        Ok(self)
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -49,6 +115,7 @@ pub struct FontDefinition {
     pub description: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(deserialize_with = "public_url")]
     pub homepage: Url,
     pub license: LicensePolicy,
     pub version_provider: VersionProvider,
@@ -79,11 +146,32 @@ impl FontDefinition {
                 self.id
             )));
         }
-        if self.homepage.scheme() != "https" {
-            return Err(FontFerryError::InvalidCatalog(format!(
-                "homepage for '{}' must use HTTPS",
-                self.id
-            )));
+        crate::network::validate_public_https(&self.homepage)?;
+        crate::network::validate_public_https(&self.license.url)?;
+        match &self.version_provider {
+            VersionProvider::GitHubRelease { repository, .. } => {
+                crate::network::validate_repository(repository)?
+            }
+            VersionProvider::HttpFingerprint { url }
+            | VersionProvider::JsonEndpoint { url, .. } => {
+                crate::network::validate_public_https(url)?
+            }
+            VersionProvider::FontAwesomeReleaseApi { .. } => (),
+        }
+        match &self.artifact_provider {
+            Some(ArtifactProvider::DirectUrl { url }) => {
+                crate::network::validate_public_https(url)?
+            }
+            Some(ArtifactProvider::GitHubAsset { repository }) => {
+                crate::network::validate_repository(repository)?;
+                if !matches!(&self.version_provider, VersionProvider::GitHubRelease {repository: source, ..} if source.eq_ignore_ascii_case(repository))
+                {
+                    return Err(FontFerryError::InvalidCatalog(
+                        "asset repository must match release repository".into(),
+                    ));
+                }
+            }
+            None => (),
         }
         if self.delivery_policy == DeliveryPolicy::AutoInstall && self.artifact_provider.is_none() {
             return Err(FontFerryError::InvalidCatalog(format!(
@@ -140,6 +228,7 @@ impl FontDefinition {
 #[serde(rename_all = "camelCase")]
 pub struct LicensePolicy {
     pub name: String,
+    #[serde(deserialize_with = "public_url")]
     pub url: Url,
     pub spdx: Option<String>,
     pub revision: String,
@@ -156,6 +245,7 @@ pub enum VersionProvider {
         channel: ReleaseChannel,
     },
     JsonEndpoint {
+        #[serde(deserialize_with = "public_url")]
         url: Url,
         version_pointer: String,
         date_pointer: Option<String>,
@@ -164,6 +254,7 @@ pub enum VersionProvider {
         major: Option<u64>,
     },
     HttpFingerprint {
+        #[serde(deserialize_with = "public_url")]
         url: Url,
     },
 }
@@ -172,10 +263,9 @@ pub enum VersionProvider {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ArtifactProvider {
     #[serde(rename = "githubAsset")]
-    GitHubAsset {
-        repository: String,
-    },
+    GitHubAsset { repository: String },
     DirectUrl {
+        #[serde(deserialize_with = "public_url")]
         url: Url,
     },
 }

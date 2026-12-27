@@ -19,7 +19,7 @@ impl PendingUpdate {
         updater: Updater,
     ) -> Result<AppUpdate, String> {
         self.0 = None;
-        let Some(update) = updater.check().await.map_err(app_update_error)? else {
+        let Some(mut update) = updater.check().await.map_err(app_update_error)? else {
             return Ok(AppUpdate {
                 available: false,
                 version: None,
@@ -35,6 +35,8 @@ impl PendingUpdate {
         {
             return Err("稳定通道返回了预发布版本，已停止更新".into());
         }
+        // The locked updater does not carry the manifest timeout over to the payload.
+        update.timeout = Some(std::time::Duration::from_secs(30 * 60));
         let offer = AppUpdate {
             available: true,
             version: Some(update.version.clone()),

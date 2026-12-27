@@ -14,8 +14,8 @@ use fontferry_core::{
 };
 use fontferry_platform::{
     AppPaths, CachedReleaseSource, CatalogVerifier, HttpClient, PlatformFontInstaller,
-    SafeFontPreparer, SqliteState, load_embedded_or_cached, local_proxy_url,
-    refresh_signed_catalog, saved_schedule_state, scan_font_awesome, update_daily_schedule,
+    SafeFontPreparer, SqliteState, load_current_catalog, local_proxy_url, refresh_signed_catalog,
+    saved_schedule_state, scan_font_awesome, update_daily_schedule,
 };
 use futures_util::future::join_all;
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,6 @@ use tauri_plugin_updater::UpdaterExt;
 use tracing_subscriber::EnvFilter;
 use url::Url;
 
-const CATALOG_JSON: &str = include_str!("../../../../catalog/builtin/catalog.json");
 const CATALOG_PUBLIC_KEY: &str = include_str!("../../../../catalog/public-key.txt");
 const REMOTE_CATALOG: &str =
     "https://raw.githubusercontent.com/teckc/fontferry/catalog/catalog.json";
@@ -33,6 +32,9 @@ const REMOTE_CATALOG_SIGNATURE: &str =
 const GITHUB_PROXY_PORT_SETTING: &str = "github-proxy-port";
 
 pub struct AppState {
+    catalog_ids: std::collections::BTreeSet<String>,
+    conflicting_ids: std::collections::BTreeSet<String>,
+    source_warnings: Vec<fontferry_core::Activity>,
     engine: Arc<FontEngine>,
     state: Arc<SqliteState>,
     http: Arc<HttpClient>,
@@ -163,24 +165,15 @@ fn run_gui() -> Result<()> {
 
 fn create_state() -> Result<AppState> {
     let paths = AppPaths::discover()?;
-    let verifier = CatalogVerifier::from_base64(CATALOG_PUBLIC_KEY).ok();
-    let catalog = load_embedded_or_cached(
-        CATALOG_JSON.as_bytes(),
-        &paths.catalog_cache_body(),
-        &paths.catalog_cache_signature(),
-        verifier.as_ref(),
-    )
-    .context("load catalog")?;
-    let mut fonts = catalog.fonts;
+    let verifier = CatalogVerifier::from_base64(CATALOG_PUBLIC_KEY)?;
     let _startup = fontferry_core::acquire_operation_lock(&paths.data.join("operations.lock"))?;
-    let state = Arc::new(SqliteState::open(&paths.database())?);
+    let state = Arc::new(SqliteState::open_app(&paths)?);
+    let mut fonts = load_current_catalog(&paths, &state, &verifier)?.fonts;
+    let catalog_ids = fonts.iter().map(|font| font.id.clone()).collect();
+    let mut sources = state.load_user_sources(&catalog_ids)?;
+    sources.merge_into(&mut fonts);
     if let Some(observed) = scan_font_awesome() {
         state.save_scan_result(observed)?;
-    }
-    for source in state.list_user_sources()? {
-        // A newly added built-in must not replace an existing user-defined source.
-        fonts.retain(|font| font.id != source.id);
-        fonts.push(source);
     }
     let github_proxy_port = state
         .get_setting::<Option<NonZeroU16>>(GITHUB_PROXY_PORT_SETTING)?
@@ -201,6 +194,9 @@ fn create_state() -> Result<AppState> {
     );
     let log_guard = init_logging(&paths)?;
     Ok(AppState {
+        catalog_ids,
+        conflicting_ids: sources.conflicting_ids,
+        source_warnings: sources.warnings,
         engine,
         state,
         http,

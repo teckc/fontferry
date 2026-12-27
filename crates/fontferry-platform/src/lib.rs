@@ -1,3 +1,4 @@
+mod archive_path;
 pub mod catalog;
 pub mod download;
 pub mod font;
@@ -16,3 +17,6 @@ pub use paths::*;
 pub use scan::*;
 pub use schedule::*;
 pub use state::*;
+
+#[cfg(test)]
+mod test_support;

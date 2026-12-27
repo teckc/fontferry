@@ -28,6 +28,12 @@ impl Drop for OperationGuard {
 }
 
 pub fn acquire(path: &Path) -> Result<OperationGuard> {
+    if crate::filesystem::plain_metadata(path)
+        .map_err(|e| FontFerryError::State(e.to_string()))?
+        .is_some_and(|meta| !meta.is_file())
+    {
+        return Err(FontFerryError::State("invalid operation lock file".into()));
+    }
     let file = OpenOptions::new()
         .read(true)
         .write(true)

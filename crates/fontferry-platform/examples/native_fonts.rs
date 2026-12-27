@@ -48,10 +48,14 @@ impl ArtifactSource for FiraFixtures {
         _: &ArtifactProvider,
         release: &Release,
         _: &[String],
-        _: &Path,
+        staging: &Path,
     ) -> Result<Vec<DownloadedArtifact>> {
+        let name = format!("{}.zip", release.version);
+        let path = staging.join(&name);
+        std::fs::copy(self.root.join(name), &path)
+            .map_err(|err| fontferry_core::FontFerryError::State(err.to_string()))?;
         Ok(vec![DownloadedArtifact {
-            path: self.root.join(format!("{}.zip", release.version)),
+            path,
             include_all: false,
             required_members: font.variants[0].archive_members.clone(),
         }])
